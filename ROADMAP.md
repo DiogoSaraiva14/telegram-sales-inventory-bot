@@ -40,7 +40,7 @@ The plan is [docs/designs/cart_resellable_shop.md](docs/designs/cart_resellable_
 | — | Portuguese or English per user, for customers and Telegram admins (0017) | Done (2026-11-27) |
 | — | Shop welcome image on `/start`, chosen in Django admin (0018) | Done (2026-11-27) |
 | — | Project scan: dependency updates, webhook, database reconnection, images, lists and more (0019) | Done (2026-12-24); see "Project scan" in [SECURITY.md](SECURITY.md) |
-| — | Delivery address at checkout, message to the shop when an order is paid | Open: owner decision |
+| — | Delivery address on the Stripe page, message to every Telegram admin when an order is paid (0020) | Done (2026-12-24); not yet run against Stripe test mode |
 | — | Customer "cancel my pending order" button, abandoned-cart reminders | Deferred |
 
 ## Phase 0 — Confirm scope and ownership

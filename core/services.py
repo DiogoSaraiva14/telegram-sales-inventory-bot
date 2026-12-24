@@ -22,12 +22,12 @@ from django.conf import settings
 from django.contrib.admin.models import LogEntry
 from django.contrib.contenttypes.models import ContentType
 from django.db import DatabaseError, IntegrityError, transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.utils import timezone
 
 from core.models import (
     Utilizador, Categoria, Carrinho, Loja, ConfirmacaoCarrinho, LinhaCarrinho, Produto, Encomenda, LinhaEncomenda,
-    MovimentoStock, RegistoAuditoria, Pagamento, Notificacao,
+    MovimentoStock, RegistoAuditoria, Pagamento, Notificacao, separar_paises,
 )
 from security.sanitization import validar_telegram_id, sanitizar_nome_utilizador
 from core.notificacoes import enfileirar
@@ -94,6 +94,14 @@ async def e_admin(user_id) -> bool:
         return True
     return await Utilizador.objects.filter(telegram_id=str(user_id), e_admin=True, ativo=True).aexists()
 
+def _alertar_admins(encomenda):
+    """Queue the "new paid order" message for every Telegram admin, in each one's language."""
+    arranque = {str(tid) for tid in ADMINS_ARRANQUE}
+    idiomas = dict(Utilizador.objects.filter(Q(e_admin=True, ativo=True) | Q(telegram_id__in=arranque))
+                   .values_list('telegram_id', 'idioma'))
+    for telegram_id in sorted(arranque | idiomas.keys()):
+        enfileirar(encomenda, 'alerta_admin', telegram_id, idiomas.get(telegram_id, ''))
+
 def obter_loja():
     """The shop settings row, created with neutral defaults on an empty database."""
     return Loja.objects.get_or_create(pk=1)[0]
@@ -136,7 +144,7 @@ class ClienteComEncomendasAtivas(Exception):
 def anonimizar_utilizador(utilizador_id: int, origem: str):
     """Remove a customer's personal data on request; their orders and audit rows stay for the accounts.
 
-    Replaces name, username and Telegram id, clears the block reason, blocks the row, deletes
+    Replaces name, username and Telegram id, clears the block reason and delivery addresses, blocks the row, deletes
     their cart, unused confirmation screens and stored messages, and writes one audit row, all in
     one transaction. Raises ClienteComEncomendasAtivas while an order is still in progress.
     """
@@ -149,6 +157,7 @@ def anonimizar_utilizador(utilizador_id: int, origem: str):
             motivo_bloqueio=None, ativo=False, e_admin=False)
         Carrinho.objects.filter(utilizador=u).delete()
         ConfirmacaoCarrinho.objects.filter(utilizador=u, encomenda__isnull=True).delete()
+        Encomenda.objects.filter(utilizador=u).update(morada_entrega='')
         Notificacao.objects.filter(encomenda__utilizador=u).delete()  # each row holds the Telegram chat id
         # Django admin's own history keeps "name (Telegram id)" for every customer or order edited there.
         for modelo, ids in ((Utilizador, [u.pk]), (Encomenda, u.encomendas.values_list('pk', flat=True))):
@@ -677,15 +686,16 @@ async def repetir_encomenda_async(telegram_user, encomenda_id):
 
 # ── Checkout: sessão Stripe recuperável (P15; D19 reversed in Stage 2) ─────
 
-def _impressao_urls():
-    urls = f"{settings.STRIPE_SUCCESS_URL}\n{settings.STRIPE_CANCEL_URL}"
-    return hashlib.sha256(urls.encode("utf-8")).hexdigest()[:12]
+def _impressao_definicoes():
+    """Every shop setting in the Stripe request: a reused key must come with an identical request."""
+    texto = f"{settings.STRIPE_SUCCESS_URL}\n{settings.STRIPE_CANCEL_URL}\n{obter_loja().paises_entrega}"
+    return hashlib.sha256(texto.encode("utf-8")).hexdigest()[:12]
 
 def chave_primeira_tentativa(encomenda):
-    return f"checkout-encomenda-{encomenda.id}-{encomenda.chave_confirmacao}-u{_impressao_urls()}"
+    return f"checkout-encomenda-{encomenda.id}-{encomenda.chave_confirmacao}-u{_impressao_definicoes()}"
 
 def parametros_checkout(encomenda):
-    """Stripe request built only from saved order data, so a reused key always matches."""
+    """Stripe request built only from saved order data and the settings in _impressao_definicoes."""
     line_items = [{
         'price_data': {
             'currency': 'eur',
@@ -695,7 +705,10 @@ def parametros_checkout(encomenda):
         },
         'quantity': linha.quantidade,
     } for linha in encomenda.linhas.select_related('produto').order_by('pk')]
+    paises = separar_paises(obter_loja().paises_entrega)
+    morada = {'shipping_address_collection': {'allowed_countries': paises}} if paises else {}
     return dict(
+        **morada,
         payment_method_types=['card'],
         line_items=line_items,
         mode='payment',
@@ -785,7 +798,18 @@ async def garantir_sessao_pagamento_async(encomenda):
 
 # ── Confirmação do pagamento (SEC-05) ─────────────────────────────────────
 
-def confirmar_pagamento(pagamento_id: int, sessao_id: str, mensagem: str = 'pagamento_confirmado'):
+def morada_da_sessao(sessao) -> str:
+    """The delivery name and address typed on the Stripe page, one part per line, or ''."""
+    dados = sessao if isinstance(sessao, dict) else sessao.to_dict()
+    # Webhooks from Stripe API versions before 2025-03-31 have shipping_details at the top level.
+    envio = (dados.get('collected_information') or {}).get('shipping_details') or dados.get('shipping_details') or {}
+    m = envio.get('address') or {}
+    localidade = " ".join(p for p in (m.get('postal_code'), m.get('city')) if p)
+    partes = (envio.get('name'), m.get('line1'), m.get('line2'), localidade, m.get('state'), m.get('country'))
+    return "\n".join(p for p in partes if p)
+
+
+def confirmar_pagamento(pagamento_id: int, sessao_id: str, mensagem: str = 'pagamento_confirmado', morada: str = ''):
     """A Stripe Checkout Session completed: mark the payment paid and the order confirmed.
 
     One transaction under the order row lock, then the payment row lock (the same order
@@ -815,12 +839,14 @@ def confirmar_pagamento(pagamento_id: int, sessao_id: str, mensagem: str = 'paga
         _mudar_estado(pagamento, 'pago')
         pagamento.save(update_fields=['estado_pagamento', 'data_pagamento'])
         _mudar_estado(encomenda, 'confirmada')
-        encomenda.save(update_fields=['estado', 'data_atualizacao'])
+        encomenda.morada_entrega = morada
+        encomenda.save(update_fields=['estado', 'morada_entrega', 'data_atualizacao'])
         RegistoAuditoria.objects.create(
             utilizador=encomenda.utilizador, acao='PAGAMENTO_CONFIRMADO', entidade='Pagamento',
             descricao=f'Encomenda #{encomenda.id} paga via Stripe (session={sessao_id})',
         )
         enfileirar(encomenda, mensagem)
+        _alertar_admins(encomenda)
     return 'confirmada'
 
 
@@ -938,7 +964,9 @@ def reconciliar_encomenda(encomenda_id: int, horas: int = 24):
                 resultado, encomenda = cancelar_encomenda(
                     encomenda_id, f'limpeza: sem pagamento há mais de {horas} h')
             except PagamentoRecebido:  # the stored session is complete
-                resultado = confirmar_pagamento(pagamento.pk, pagamento.stripe_session_id, mensagem='confirmada')
+                sessao = stripe.checkout.Session.retrieve(pagamento.stripe_session_id)
+                resultado = confirmar_pagamento(pagamento.pk, pagamento.stripe_session_id, mensagem='confirmada',
+                                                morada=morada_da_sessao(sessao))
                 encomenda.refresh_from_db(fields=['estado'])
                 return (resultado, encomenda)
             return ("cancelada" if resultado == 'cancelada' else None, encomenda)

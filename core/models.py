@@ -3,6 +3,7 @@ from decimal import Decimal
 from io import BytesIO
 
 from django.core.files.base import ContentFile
+from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
@@ -49,6 +50,29 @@ class Utilizador(models.Model):
 TEXTO_BOAS_VINDAS_PADRAO = "Bem-vindo à nossa loja. Escolhe uma opção para começar."
 
 
+# Countries Stripe Checkout can ship to; one wrong code (such as UK for GB) would make every checkout fail.
+PAISES_STRIPE = frozenset((
+    "AC AD AE AF AG AI AL AM AO AQ AR AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT "
+    "BV BW BY BZ CA CD CF CG CH CI CK CL CM CN CO CR CV CW CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET "
+    "FI FJ FK FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HN HR HT HU ID IE IL IM "
+    "IN IO IQ IS IT JE JM JO JP KE KG KH KI KM KN KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD "
+    "ME MF MG MK ML MM MN MO MQ MR MS MT MU MV MW MX MY MZ NA NC NE NG NI NL NO NP NR NU NZ OM PA PE PF "
+    "PG PH PK PL PM PN PR PS PT PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST "
+    "SV SX SZ TA TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VG VN VU WF WS "
+    "XK YE YT ZA ZM ZW "
+).split())
+
+
+def separar_paises(texto):
+    return [p.strip().upper() for p in texto.split(',') if p.strip()]
+
+
+def validar_paises(texto):
+    errados = [p for p in separar_paises(texto) if p not in PAISES_STRIPE]
+    if errados:
+        raise ValidationError(f"Códigos de país não aceites pela Stripe: {', '.join(errados)}.")
+
+
 class Loja(models.Model):
     """The shop's own settings: one row (pk=1) per copy of the bot."""
     nome              = models.CharField(max_length=80, default="Loja")
@@ -58,6 +82,11 @@ class Loja(models.Model):
         upload_to='loja/', blank=True, null=True, verbose_name="Imagem de boas-vindas",
         help_text="Opcional. Enviada por cima da mensagem de boas-vindas em /start. "
                   "Guardada como JPEG, com o lado maior reduzido a 1280 px.")
+
+    paises_entrega = models.CharField(
+        max_length=200, blank=True, default='PT', validators=[validar_paises], verbose_name="Países de entrega",
+        help_text="Códigos de duas letras separados por vírgulas, por exemplo PT, ES. A página de pagamento pede "
+                  "a morada de entrega num destes países. Vazio: não pede morada (levantamento na loja).")
 
     _IMAGEM_LADO_MAX = 1280
 
@@ -246,6 +275,8 @@ class Encomenda(models.Model):
     estado          = models.CharField(max_length=20, choices=ESTADO_CHOICES, default='pendente')
     total           = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     notas           = models.TextField(blank=True, null=True)   # ✅ NOVO — notas internas do admin
+    # Typed by the customer on the Stripe page; saved when the payment is confirmed.
+    morada_entrega  = models.TextField(blank=True, default='', verbose_name="Morada de entrega")
     # Nonce do ecrã de confirmação do bot: um ecrã cria no máximo uma encomenda (SEC-13).
     chave_confirmacao = models.CharField(max_length=16, null=True, blank=True, unique=True, editable=False)
     # The screen this order was created from; null for orders from before the cart ("legacy").

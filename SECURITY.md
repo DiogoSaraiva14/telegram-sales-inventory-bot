@@ -267,14 +267,14 @@ Functional bugs fixed in the same scan:
 
 **Still open:**
 
-- **No delivery address:** the bot and the Stripe page never ask for one. A shop that ships goods must get it from the customer some other way. Owner decision.
-- **No message to the shop when an order is paid:** admins see new orders only by opening the panel.
 - **Refunds and disputes made in Stripe** (`charge.refunded`, chargebacks) are not brought into the bot; only cancelling the order there afterwards works.
 - **One update at a time:** the bot still handles one tap at a time. That suits a small shop, but a slow Stripe or Telegram call makes everyone wait for a few seconds.
 - **Deactivated category:** its products leave the catalogue, but a product already in a cart, or opened from an old button, can still be bought. Deactivate the products too.
 - **Django admin login** has no limit on password attempts; limit `/admin/` at the web server (DEPLOYMENT.md).
 - **An order's `notas` text** is not touched by anonymising; remove personal data from it by hand.
 - **Replaced product photos** stay in `media/`.
+
+**Added afterwards (migration 0020):** the Stripe page asks for a delivery address in the shop's countries, and every Telegram admin gets a message when an order is paid. The address is stored on the order (`morada_entrega`), shown only to admins, and removed when the customer is anonymised. The admin message holds only the order number and total.
 
 ## Review limitations
 

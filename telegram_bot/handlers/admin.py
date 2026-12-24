@@ -142,6 +142,8 @@ async def encomenda_detalhe(query, context, data, user_id):
         f"• {l.quantidade}× {md((l.nome_produto or l.produto.nome)[:100])} — {l.preco_unitario * l.quantidade:.2f}€"
         for l in linhas
     )
+    if encomenda.morada_entrega:
+        texto_linhas += tr(i, "\n\n📍 *Morada de entrega:*\n{morada}").format(morada=md(encomenda.morada_entrega))
     await responder(
         query, context,
         tr(i, "📋 *Encomenda #{id}*\n\n👤 Cliente: *{cliente}*\n📱 Telegram ID: `{telegram_id}`\n"

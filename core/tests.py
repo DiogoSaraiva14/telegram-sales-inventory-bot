@@ -32,6 +32,17 @@ URLS_A = dict(STRIPE_SUCCESS_URL="https://loja.example/sucesso", STRIPE_CANCEL_U
 URLS_B = dict(STRIPE_SUCCESS_URL="https://loja.example/v2/sucesso", STRIPE_CANCEL_URL="https://loja.example/v2/cancelar")
 
 
+_sem_admins_arranque = patch.object(services, "ADMINS_ARRANQUE", frozenset())
+
+
+def setUpModule():
+    _sem_admins_arranque.start()  # never the ids in this machine's .env
+
+
+def tearDownModule():
+    _sem_admins_arranque.stop()
+
+
 def utilizador_telegram(tid=1001, nome="Cliente Teste"):
     return SimpleNamespace(id=tid, full_name=nome, username="cliente")
 
@@ -46,7 +57,8 @@ def criar_produto(stock=5, **campos):
 
 
 def sessao(id_, status="open"):
-    return SimpleNamespace(id=id_, url=f"https://checkout.example/{id_}", status=status, payment_status="unpaid")
+    return stripe.checkout.Session.construct_from(
+        {"id": id_, "url": f"https://checkout.example/{id_}", "status": status, "payment_status": "unpaid"}, None)
 
 
 def contagens():
@@ -2333,3 +2345,88 @@ class AdminSemStartTests(TestCase):
     def test_action_by_an_admin_without_a_customer_row_is_still_audited(self):
         async_to_sync(services.registar_auditoria)(424242, "ADMIN_ENVIAR_ENCOMENDA", "Encomenda", "#1")
         self.assertIsNone(RegistoAuditoria.objects.get().utilizador)
+
+
+# ── Delivery address and new-order alert ───────────────────────────────────
+
+ENVIO = {"name": "Ana Silva", "address": {"line1": "Rua A 1", "line2": None, "postal_code": "5300-001",
+                                          "city": "Bragança", "state": None, "country": "PT"}}
+MORADA = "Ana Silva\nRua A 1\n5300-001 Bragança\nPT"
+
+
+@override_settings(TELEGRAM_TOKEN="test-token", **URLS_A)
+class MoradaEAlertaTests(TestCase):
+    def setUp(self):
+        self.produto = criar_produto(stock=5)
+        _, self.encomenda = reservar(utilizador_telegram(), self.produto.id)
+        self.pagamento = Pagamento.objects.create(
+            encomenda=self.encomenda, metodo="stripe", valor=self.encomenda.total, stripe_session_id="cs_1")
+        envio = patch("core.notificacoes.httpx.post", return_value=MagicMock(status_code=200))
+        self.post = envio.start()
+        self.addCleanup(envio.stop)
+
+    def pagar(self, **sessao_paga):
+        from core.views import _handle_payment_success
+        _handle_payment_success(stripe.checkout.Session.construct_from({"id": "cs_1", **sessao_paga}, None))
+        self.encomenda.refresh_from_db()
+
+    def test_checkout_asks_for_an_address_in_the_shops_countries(self):
+        pedido, chave = services.parametros_checkout(self.encomenda), services.chave_primeira_tentativa(self.encomenda)
+        self.assertEqual(pedido["shipping_address_collection"], {"allowed_countries": ["PT"]})
+        Loja.objects.update(paises_entrega="pt, es")
+        self.assertEqual(services.parametros_checkout(self.encomenda)["shipping_address_collection"],
+                         {"allowed_countries": ["PT", "ES"]})
+        self.assertNotEqual(services.chave_primeira_tentativa(self.encomenda), chave)  # new request, new key
+        Loja.objects.update(paises_entrega="")
+        self.assertNotIn("shipping_address_collection", services.parametros_checkout(self.encomenda))
+
+    def test_country_codes_stripe_refuses_are_rejected(self):
+        from django.core.exceptions import ValidationError
+        from core.models import validar_paises
+        for texto in ("", "PT", "pt, ES,"):
+            validar_paises(texto)
+        for texto in ("UK", "Portugal", "PT ES"):
+            with self.assertRaises(ValidationError, msg=texto):
+                validar_paises(texto)
+
+    def test_paid_order_keeps_the_address_from_either_stripe_format(self):
+        for dados in ({"collected_information": {"shipping_details": ENVIO}}, {"shipping_details": ENVIO}):
+            self.assertEqual(services.morada_da_sessao(dados), MORADA)
+        self.assertEqual(services.morada_da_sessao({"collected_information": None}), "")
+        self.pagar(collected_information={"shipping_details": ENVIO})
+        self.assertEqual((self.encomenda.estado, self.encomenda.morada_entrega), ("confirmada", MORADA))
+
+    def test_cleanup_saves_the_address_when_the_webhook_was_lost(self):
+        envelhecer(Encomenda, self.encomenda.pk, "data_encomenda", hours=2)
+        paga = stripe.checkout.Session.construct_from(
+            {"id": "cs_1", "status": "complete", "collected_information": {"shipping_details": ENVIO}}, None)
+        with patch.object(stripe.checkout.Session, "retrieve", return_value=paga):
+            self.assertEqual(services.reconciliar_encomenda(self.encomenda.pk, 1)[0], "confirmada")
+        self.encomenda.refresh_from_db()
+        self.assertEqual(self.encomenda.morada_entrega, MORADA)
+
+    def test_anonymising_removes_the_address(self):
+        self.pagar(shipping_details=ENVIO)
+        Encomenda.objects.update(estado="entregue")
+        services.anonimizar_utilizador(self.encomenda.utilizador_id, "teste")
+        self.encomenda.refresh_from_db()
+        self.assertEqual(self.encomenda.morada_entrega, "")
+
+    def test_every_active_admin_is_alerted_once_in_their_language(self):
+        Utilizador.objects.create(telegram_id="51", nome="Dona", e_admin=True, idioma="en")
+        Utilizador.objects.create(telegram_id="52", nome="Bloqueado", e_admin=True, ativo=False)
+        Utilizador.objects.create(telegram_id="53", nome="Outro cliente")
+        with patch.object(services, "ADMINS_ARRANQUE", frozenset({51, 60})):
+            self.pagar()
+            self.pagar()  # Stripe delivers the event again
+        enviadas = {c.kwargs["json"]["chat_id"]: c.kwargs["json"]["text"] for c in self.post.call_args_list}
+        self.assertEqual((set(enviadas), self.post.call_count), ({"1001", "51", "60"}, 3))
+        self.assertIn("New paid order", enviadas["51"])
+        self.assertIn("Nova encomenda paga", enviadas["60"])
+
+    def test_an_undelivered_admin_alert_does_not_look_like_an_undelivered_customer_message(self):
+        from core import notificacoes
+        notificacoes.enfileirar(self.encomenda, "enviada")
+        notificacoes.enfileirar(self.encomenda, "alerta_admin", "60", "pt")
+        self.post.side_effect = [MagicMock(status_code=200), MagicMock(status_code=500)]
+        self.assertTrue(notificacoes.enviar_da_encomenda(self.encomenda.pk))
