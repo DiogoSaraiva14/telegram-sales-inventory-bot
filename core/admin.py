@@ -168,7 +168,7 @@ class ProdutoAdmin(admin.ModelAdmin):
 
 
 class SoLeitura:
-    """View-only in Django admin (SEC-10): orders change only through domain operations."""
+    """View-only in Django admin (SEC-10): orders, stock history and the audit log change only through services."""
 
     def has_add_permission(self, request, obj=None):
         return False
@@ -289,7 +289,7 @@ class PagamentoAdmin(SoLeitura, admin.ModelAdmin):
 
 
 @admin.register(MovimentoStock)
-class MovimentoStockAdmin(admin.ModelAdmin):
+class MovimentoStockAdmin(SoLeitura, admin.ModelAdmin):
     list_display = ['produto', 'tipo_movimento', 'quantidade', 'data_movimento', 'observacoes']
     list_filter = ['tipo_movimento']
     search_fields = ['produto__nome']
@@ -297,7 +297,7 @@ class MovimentoStockAdmin(admin.ModelAdmin):
 
 
 @admin.register(RegistoAuditoria)
-class RegistoAuditoriaAdmin(admin.ModelAdmin):
+class RegistoAuditoriaAdmin(SoLeitura, admin.ModelAdmin):
     list_display = ['data_hora', 'acao', 'entidade', 'utilizador', 'descricao_curta']
     list_filter = ['acao', 'entidade']
     search_fields = ['acao', 'entidade', 'utilizador__nome', 'descricao']

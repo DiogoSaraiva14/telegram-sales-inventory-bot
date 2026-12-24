@@ -19,6 +19,8 @@ from typing import NamedTuple
 import stripe
 from asgiref.sync import sync_to_async
 from django.conf import settings
+from django.contrib.admin.models import LogEntry
+from django.contrib.contenttypes.models import ContentType
 from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import F
 from django.utils import timezone
@@ -32,6 +34,8 @@ from core.notificacoes import enfileirar
 from telegram_bot.traducoes import IDIOMAS, idioma_de_codigo
 
 stripe.api_key = settings.STRIPE_SECRET_KEY
+# The bot handles one tap at a time, so Stripe's default 80 s wait would freeze it for every customer.
+stripe.default_http_client = stripe.RequestsClient(timeout=10)
 logger = logging.getLogger(__name__)
 
 # Cart design, Stage 2. Stripe needs expires_at at least 30 minutes after a session is
@@ -41,6 +45,7 @@ CORTE_SESSAO = timedelta(minutes=28)
 VALIDADE_SEGUNDOS = 30 * 60  # how long a confirmation screen can be confirmed
 MAX_LINHAS = 20
 MAX_QUANTIDADE = 99
+MINIMO_CENTIMOS = 50  # Stripe refuses card payments under 0.50 €
 
 
 # ── Utilizadores ───────────────────────────────────────────────────────────
@@ -145,6 +150,10 @@ def anonimizar_utilizador(utilizador_id: int, origem: str):
         Carrinho.objects.filter(utilizador=u).delete()
         ConfirmacaoCarrinho.objects.filter(utilizador=u, encomenda__isnull=True).delete()
         Notificacao.objects.filter(encomenda__utilizador=u).delete()  # each row holds the Telegram chat id
+        # Django admin's own history keeps "name (Telegram id)" for every customer or order edited there.
+        for modelo, ids in ((Utilizador, [u.pk]), (Encomenda, u.encomendas.values_list('pk', flat=True))):
+            LogEntry.objects.filter(content_type=ContentType.objects.get_for_model(modelo),
+                                    object_id__in=[str(i) for i in ids]).update(object_repr=f"Cliente #{u.pk}")
         RegistoAuditoria.objects.create(acao='ANONIMIZAR_UTILIZADOR', entidade='Utilizador',
                                         descricao=f"Cliente #{u.pk} anonimizado ({origem})")
 
@@ -162,9 +171,10 @@ async def get_categoria_ativa(categoria_id: int):
     """The active category with this id, or None (old or deactivated buttons)."""
     return await Categoria.objects.filter(pk=categoria_id, ativo=True).afirst()
 
-async def get_produtos_por_categoria(categoria_id: int):
-    return await sync_to_async(list)(
-        Produto.objects.filter(ativo=True, categoria_id=categoria_id, categoria__ativo=True).order_by('nome')
+async def get_produtos_por_categoria(categoria_id: int, pagina: int = 0):
+    return await sync_to_async(_pagina)(
+        Produto.objects.filter(ativo=True, categoria_id=categoria_id, categoria__ativo=True).order_by('nome', 'id'),
+        pagina,
     )
 
 async def get_produto(produto_id: int):
@@ -224,10 +234,10 @@ async def ajustar_stock_admin_async(produto_id: int, delta: int, admin_telegram_
 
 # ── Encomendas ─────────────────────────────────────────────────────────────
 
-async def get_encomendas_utilizador(telegram_id):
-    return await sync_to_async(list)(
-        Encomenda.objects.filter(utilizador__telegram_id=str(telegram_id))
-        .order_by('-data_encomenda')
+async def get_encomendas_utilizador(telegram_id, pagina: int = 0):
+    return await sync_to_async(_pagina)(
+        Encomenda.objects.filter(utilizador__telegram_id=str(telegram_id)).order_by('-data_encomenda', '-id'),
+        pagina,
     )
 
 async def get_encomendas_ativas(pagina: int = 0):
@@ -301,15 +311,7 @@ async def get_registos_auditoria(pagina: int = 0):
     return await sync_to_async(registos_auditoria)(pagina)
 
 async def registar_auditoria(utilizador_id, acao, entidade, descricao=""):
-    utilizador = await sync_to_async(Utilizador.objects.get)(
-        telegram_id=str(utilizador_id)
-    )
-    await sync_to_async(RegistoAuditoria.objects.create)(
-        utilizador=utilizador,
-        acao=acao,
-        entidade=entidade,
-        descricao=descricao
-    )
+    await sync_to_async(_auditar)(utilizador_id, acao, entidade, descricao)
 
 
 # ── Checkout: uma encomenda por ecrã de confirmação (SEC-13, Stage 2) ──────
@@ -831,10 +833,14 @@ class PagamentoRecebido(Exception):
 def _reembolsar(encomenda, pagamento):
     """Full Stripe refund of the order's payment; one key per order and session, so retries are safe."""
     payment_intent = stripe.checkout.Session.retrieve(pagamento.stripe_session_id).payment_intent
-    stripe.Refund.create(
-        payment_intent=payment_intent,
-        idempotency_key=f"reembolso-encomenda-{encomenda.id}-{hashlib.sha256(pagamento.stripe_session_id.encode()).hexdigest()}",
-    )
+    try:
+        stripe.Refund.create(
+            payment_intent=payment_intent,
+            idempotency_key=f"reembolso-encomenda-{encomenda.id}-{hashlib.sha256(pagamento.stripe_session_id.encode()).hexdigest()}",
+        )
+    except stripe.error.InvalidRequestError as exc:
+        if exc.code != 'charge_already_refunded':  # refunded by hand in the Stripe dashboard: nothing left to do
+            raise
 
 
 def _devolver_stock(encomenda, observacoes):

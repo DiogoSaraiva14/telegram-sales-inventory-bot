@@ -1,11 +1,12 @@
 # Security and code-review record
 
-Status: started as a static review of the imported source snapshot. Since then, automated tests have been added for the fixed findings (SEC-02, SEC-03, SEC-13). They run on PostgreSQL with Telegram and Stripe mocked; see README.md. No runtime exploit checks, dependency audit, or deployment review have been run. Priorities below are engineering urgency, not CVSS scores or claims of demonstrated exploitation.
+Status: started as a static review of the imported source snapshot. Automated tests now cover the fixed findings, on PostgreSQL with Telegram and Stripe mocked; see README.md. A full project scan with a dependency audit was run on 2026-12-24 (see "Project scan"). No deployed copy has been reviewed. Priorities below are engineering urgency, not CVSS scores or claims of demonstrated exploitation.
 
-**Finding status (2026-11-25):**
+**Finding status (2026-12-24):**
 - **Fixed:** SEC-01 to SEC-13. Each section below lists what it does not cover. The cart design (Stages 1–4) changed several of them; see "Cart and resellable shop" at the end.
-- **Open:** none of SEC-01 to SEC-13.
-- **Caveat:** nothing has been run against live Telegram or Stripe; every check uses mocks and a local PostgreSQL.
+- **Fixed in the project scan:** SEC-14 to SEC-22.
+- **Open:** the list at the end of "Project scan".
+- **Caveat:** the bot was run on Telegram with Stripe in test mode in November 2026. The project-scan fixes are checked only by automated tests.
 
 ## Trust boundaries
 
@@ -162,7 +163,6 @@ core/admin.py lines 70–84 exposes editable order-line fields while Encomenda.t
   - Before this change, these paths could overwrite a checkout that happened at the same moment.
 - **Not covered:**
   - creating a product with initial stock writes no stock movement;
-  - stock movements and audit rows can still be edited or deleted in the Django admin;
   - Django product saves still re-encode images (SEC-11).
 
 ### SEC-11 — Product images are reprocessed on ordinary model saves (Medium priority)
@@ -236,6 +236,46 @@ Repeating orders to keep scarce stock held is an accepted risk.
 
 **Retention:** confirmation screens that never became an order are deleted after 45 minutes, and carts after 30 days without a change. Screens linked to an order are kept as the record of what the customer confirmed.
 
+## Project scan (2026-12-24)
+
+All source, configuration, deployment files and docs were read, dependencies were audited with `pip-audit`, and the code was scanned with `bandit` (nothing to fix). Problems marked **reproduced** were first shown by a test that failed on the old code.
+
+| Id | Problem | Fix |
+| --- | --- | --- |
+| SEC-14 (high) | **Reproduced.** With `STRIPE_WEBHOOK_SECRET` blank or still `whsec_` from `.env.example`, anyone could sign a "paid" event and have an unpaid order confirmed | The webhook refuses every event with 500 until a real secret is set |
+| SEC-15 (high) | 7 pinned packages had known vulnerabilities, Django and Pillow among them | All pins updated (Django 6.0.11, Pillow 13.0.0). One advisory is left, CVE-2026-137940 in Pillow's `ImageMath`, which this project never calls and which had no fixed release |
+| SEC-16 (high) | **Reproduced.** After PostgreSQL dropped the bot's connection (a restart, for example), every query failed until the bot was restarted too | Stale connections are closed before each update |
+| SEC-17 (medium) | One slow Stripe call could freeze the bot for every customer: Stripe's default wait is 80 seconds per attempt, and the bot handles one update at a time | 10 seconds per attempt |
+| SEC-18 (medium) | **Reproduced.** Anonymising a customer left their name and Telegram id in Django admin's own history | That history is anonymised in the same transaction |
+| SEC-19 (medium) | In a group chat, `/start` and `/admin` showed orders or the admin panel to everyone in it, and `/admin` had no rate limit | Commands answer only in private chats; `/admin` has the same guards as `/start` |
+| SEC-20 (medium) | **Reproduced.** An order refunded by hand in the Stripe dashboard could never be cancelled in the bot, so its stock stayed taken | "Already refunded" counts as refunded |
+| SEC-21 (medium) | A superuser could edit or delete audit rows and stock movements in Django admin | Both are view-only |
+| SEC-22 (low) | The public `SECRET_KEY` from `.env.example` was accepted with `DEBUG` off. **Reproduced:** negative prices and stock were accepted | Settings refuse that key; prices start at 0.01 and stock at 0 (migration 0019, no database change) |
+
+Functional bugs fixed in the same scan:
+
+- a customer who left the payment screen had no way back to the payment link; a pending order now has a "Pagar Agora" button;
+- "As Minhas Encomendas" and category lists had no pages, and Telegram refuses more than 100 buttons; both now show 10 per page;
+- **reproduced:** the customer's order screen showed UTC time and the product's current name, not shop time and the name when ordered;
+- **reproduced:** transparent images got a black background, and phone photos lost their rotation;
+- `/admin` did not open a session, so the first tap after it could say the session had expired;
+- a tap on a photo message over 48 hours old did nothing;
+- a very long product description stopped the photo, or the whole screen, from showing;
+- a total under 0.50 €, which Stripe refuses, created an order that could not be paid;
+- **reproduced:** an admin with no customer row got no reply after changing an order's status;
+- there was no `STATIC_ROOT`, so a deployed Django admin had no styling.
+
+**Still open:**
+
+- **No delivery address:** the bot and the Stripe page never ask for one. A shop that ships goods must get it from the customer some other way. Owner decision.
+- **No message to the shop when an order is paid:** admins see new orders only by opening the panel.
+- **Refunds and disputes made in Stripe** (`charge.refunded`, chargebacks) are not brought into the bot; only cancelling the order there afterwards works.
+- **One update at a time:** the bot still handles one tap at a time. That suits a small shop, but a slow Stripe or Telegram call makes everyone wait for a few seconds.
+- **Deactivated category:** its products leave the catalogue, but a product already in a cart, or opened from an old button, can still be bought. Deactivate the products too.
+- **Django admin login** has no limit on password attempts; limit `/admin/` at the web server (DEPLOYMENT.md).
+- **An order's `notas` text** is not touched by anonymising; remove personal data from it by hand.
+- **Replaced product photos** stay in `media/`.
+
 ## Review limitations
 
-The observations are based on source inspection and the imported archive. They have not been confirmed by running the application, simulating webhook events, testing concurrency, auditing dependencies, or reviewing production infrastructure. Do not describe these as validated runtime exploits or fixes.
+The scan used source reading, automated tests with mocked Telegram and Stripe, a local PostgreSQL and a dependency audit. No production server, load test or outside penetration test was involved.

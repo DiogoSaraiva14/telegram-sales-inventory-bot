@@ -76,10 +76,11 @@ MENSAGEM_ECRA_EXPIRADO = "Este ecrã expirou. Abre o carrinho para continuar."
 MENSAGEM_PEDIDO_INVALIDO = "❌ Pedido inválido."
 MENSAGEM_ENCOMENDA_PENDENTE = (
     "Já tens uma encomenda por pagar (#{id}). "
-    "Paga-a com o link que recebeste, ou espera que o prazo de pagamento termine."
+    "Abre-a para pagar, ou espera que o prazo de pagamento termine."
 )
 MENSAGEM_PRAZO_TERMINADO = "O prazo de pagamento desta encomenda terminou."
 MENSAGEM_ALTERADO = "⚠️ Algo mudou desde que abriste este ecrã. Nada foi encomendado."
+MENSAGEM_MINIMO = "O pagamento com cartão exige um total de pelo menos 0,50€. Junta mais produtos ao carrinho."
 ROTULO_ALTERACAO = {
     'preco': "⚠️ preço alterado: {antes:.2f}€ → {depois:.2f}€",
     'stock': "⚠️ sem stock suficiente",

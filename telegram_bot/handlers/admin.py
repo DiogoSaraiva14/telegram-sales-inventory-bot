@@ -18,7 +18,7 @@ from django.utils import timezone
 
 from telegram_bot.constants import ESTADO_EMOJI, ROTULO_AUDITORIA
 from telegram_bot.traducoes import estado, tr
-from telegram_bot.ui import idioma, md, responder
+from telegram_bot.ui import idioma, md, numero_pagina, responder
 from telegram_bot import keyboards as kb
 
 logger = logging.getLogger(__name__)
@@ -35,16 +35,10 @@ def _texto_stock(p, i="pt"):
         nome=md(p.nome, '*'), stock=p.stock_atual)
 
 
-def _numero_pagina(data, prefixo):
-    """Page number from <prefixo><n>; 0 for the plain list button or anything malformed."""
-    valor = data[len(prefixo):] if data.startswith(prefixo) else "0"
-    return int(valor) if valor.isdecimal() and len(valor) <= 4 else 0
-
-
 async def _lista(query, context, data, prefixo, obter, teclado, titulo, legenda, vazio):
     """One page of an admin list; a page past the end shows the first page."""
     i = await idioma(context, query.from_user)
-    pagina = _numero_pagina(data, prefixo)
+    pagina = numero_pagina(data, prefixo)
     linhas, ha_mais = await obter(pagina)
     if not linhas and pagina:
         pagina = 0
@@ -145,7 +139,7 @@ async def encomenda_detalhe(query, context, data, user_id):
     emoji = ESTADO_EMOJI.get(encomenda.estado, '📦')
     linhas = await services.get_linhas_encomenda(encomenda)  # what to pack and ship
     texto_linhas = "\n".join(
-        f"• {l.quantidade}× {md(l.nome_produto or l.produto.nome)} — {l.preco_unitario * l.quantidade:.2f}€"
+        f"• {l.quantidade}× {md((l.nome_produto or l.produto.nome)[:100])} — {l.preco_unitario * l.quantidade:.2f}€"
         for l in linhas
     )
     await responder(
@@ -300,7 +294,7 @@ def _texto_registo(r, i="pt"):
 async def auditoria(query, context, data, user_id):
     """Newest first, 10 per page; admin_auditoria_p_<n> opens page n (0 is the newest)."""
     i = await idioma(context, query.from_user)
-    pagina = _numero_pagina(data, "admin_auditoria_p_")
+    pagina = numero_pagina(data, "admin_auditoria_p_")
     registos, ha_mais_antigos = await services.get_registos_auditoria(pagina)
     if not registos:
         texto = tr(i, "📜 Sem registos de auditoria.") if pagina == 0 else tr(i, "📜 Não há registos mais antigos.")

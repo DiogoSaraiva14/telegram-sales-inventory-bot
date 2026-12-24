@@ -5,6 +5,7 @@ telegram_bot.handlers.callbacks through EXACT_ROUTES / PREFIX_ROUTES.
 """
 import logging
 
+from django.utils import timezone
 from telegram.error import BadRequest, TelegramError
 
 from core.models import Produto, Encomenda
@@ -14,15 +15,17 @@ from telegram_bot import confirmacao
 from telegram_bot.constants import (
     ESTADO_EMOJI, MENSAGEM_ALTERADO, MENSAGEM_CARRINHO_VAZIO, MENSAGEM_ECRA_EXPIRADO,
     MENSAGEM_ENCOMENDA_PENDENTE, MENSAGEM_FALHA_REGISTO, MENSAGEM_JA_REGISTADA, MENSAGEM_MENU_EXPIRADO,
-    MENSAGEM_PAGAMENTO_A_CONFIRMAR, MENSAGEM_PEDIDO_INVALIDO, MENSAGEM_PRAZO_TERMINADO,
+    MENSAGEM_MINIMO, MENSAGEM_PAGAMENTO_A_CONFIRMAR, MENSAGEM_PEDIDO_INVALIDO, MENSAGEM_PRAZO_TERMINADO,
     MENSAGEM_REPETIDA, MENSAGEM_REPETIDA_IGNORADOS, MENSAGEM_REPETIDA_REDUZIDOS,
     RESULTADO_CARRINHO, ROTULO_ALTERACAO,
 )
 from telegram_bot.traducoes import estado, tr
-from telegram_bot.ui import guardar_idioma, idioma, md, responder
+from telegram_bot.ui import apagar, guardar_idioma, idioma, md, numero_pagina, responder
 from telegram_bot import keyboards as kb
 
 logger = logging.getLogger(__name__)
+
+MAX_DESCRICAO = 700  # a photo caption holds 1024 characters, name and price included
 
 
 async def menu_inicio(query, context, data, user_id):
@@ -47,20 +50,25 @@ async def menu_catalogo(query, context, data, user_id):
 
 async def categoria(query, context, data, user_id):
     i = await idioma(context, query.from_user)
-    valor = data[4:]
+    valor = data[4:].split("_")[0]  # cat_<id>, or cat_<id>_<page>
     # Old code buttons (cat_ssd) and deactivated categories get a clear message, not an error.
     cat = await services.get_categoria_ativa(int(valor)) if valor.isdecimal() and valor[0] != "0" else None
     if cat is None:
         await responder(query, context, tr(i, MENSAGEM_MENU_EXPIRADO), kb.teclado_voltar_catalogo(i), parse_mode=None)
         return
-    produtos = await services.get_produtos_por_categoria(cat.id)
+    prefixo = f"cat_{cat.id}_"
+    pagina = numero_pagina(data, prefixo)
+    produtos, ha_mais = await services.get_produtos_por_categoria(cat.id, pagina)
+    if not produtos and pagina:  # the list got shorter
+        pagina = 0
+        produtos, ha_mais = await services.get_produtos_por_categoria(cat.id)
     if not produtos:
         await responder(query, context,
                         tr(i, "😔 Sem produtos disponíveis em *{nome}*.").format(nome=md(cat.nome, '*')),
                         kb.teclado_voltar_catalogo(i))
         return
     await responder(query, context, tr(i, "{nome}\nEscolhe um produto:").format(nome=cat.nome),
-                    kb.teclado_produtos_categoria(produtos, i), parse_mode=None)
+                    kb.teclado_produtos_categoria(produtos, i, prefixo, pagina, ha_mais), parse_mode=None)
 
 
 async def produto_detalhe(query, context, data, user_id):
@@ -71,7 +79,10 @@ async def produto_detalhe(query, context, data, user_id):
         await responder(query, context, tr(i, "❌ Produto não encontrado."),
                         kb.teclado_voltar_menu(i), parse_mode=None)
         return
-    descricao = f"\n_{md(p.descricao, '_')}_" if p.descricao else ""
+    descricao = p.descricao or ""
+    if len(descricao) > MAX_DESCRICAO:
+        descricao = descricao[:MAX_DESCRICAO] + "…"
+    descricao = f"\n_{md(descricao, '_')}_" if descricao else ""
     stock_aviso = tr(i, "\n⚠️ _Último em stock!_") if p.stock_atual == 1 else ""
     caption = tr(i, "📦 *{nome}*\n\n💶 Preço: *{preco:.2f}€*\n📦 Stock: {stock} unidades{descricao}{aviso}").format(
         nome=md(p.nome, '*'), preco=p.preco, stock=p.stock_atual, descricao=descricao, aviso=stock_aviso)
@@ -80,7 +91,7 @@ async def produto_detalhe(query, context, data, user_id):
     if not p.imagem:
         await responder(query, context, caption, keyboard)
         return
-    if query.message.photo:
+    if getattr(query.message, "photo", None):  # a very old message comes without its content
         await query.message.edit_caption(
             caption=caption, parse_mode="Markdown", reply_markup=keyboard)
         return
@@ -88,7 +99,7 @@ async def produto_detalhe(query, context, data, user_id):
     try:
         with p.imagem.open('rb') as foto:  # through the storage API (SEC-11)
             await context.bot.send_photo(
-                chat_id=query.message.chat_id,
+                chat_id=query.message.chat.id,
                 photo=foto,
                 caption=caption,
                 parse_mode="Markdown",
@@ -99,10 +110,7 @@ async def produto_detalhe(query, context, data, user_id):
         logger.warning("Imagem indisponível: produto_id=%s", p.id, exc_info=True)
         await responder(query, context, caption + tr(i, "\n(Imagem indisponível)"), keyboard)
         return
-    try:
-        await query.message.delete()
-    except TelegramError:
-        logger.debug("Mensagem anterior não apagada: produto_id=%s", p.id)
+    await apagar(query.message)
 
 
 async def sem_stock(query, context, data, user_id):
@@ -112,14 +120,15 @@ async def sem_stock(query, context, data, user_id):
 
 async def menu_encomendas(query, context, data, user_id):
     i = await idioma(context, query.from_user)
-    encomendas = await services.get_encomendas_utilizador(user_id)
+    pagina = numero_pagina(data, "menu_encomendas_p_")
+    encomendas, ha_mais = await services.get_encomendas_utilizador(user_id, pagina)
     if not encomendas:
         await responder(query, context, tr(i, "📦 Ainda não tens encomendas."),
                         kb.teclado_voltar_menu(i), parse_mode=None)
         return
     await responder(query, context,
                     tr(i, "🛒 *As Minhas Encomendas*\n\nEscolhe uma encomenda para ver detalhes:"),
-                    kb.teclado_minhas_encomendas(encomendas, i))
+                    kb.teclado_minhas_encomendas(encomendas, i, pagina, ha_mais))
 
 
 async def encomenda_detalhe(query, context, data, user_id):
@@ -136,18 +145,32 @@ async def encomenda_detalhe(query, context, data, user_id):
         return
     emoji = ESTADO_EMOJI.get(encomenda.estado, "📦")
     linhas_enc = await services.get_linhas_encomenda(encomenda)
-    produtos_txt = "\n".join(
-        f"  • {md(l.produto.nome)} x{l.quantidade} — {l.subtotal:.2f}€"
-        for l in linhas_enc
-    )
     await responder(
         query, context,
         tr(i, "📋 *Encomenda #{id}*\n\n{emoji} Estado: *{estado}*\n💶 Total: *{total:.2f}€*\n📅 Data: {data}\n\n"
               "*Produtos:*\n{produtos}").format(
             id=encomenda.id, emoji=emoji, estado=estado(i, encomenda.estado), total=encomenda.total,
-            data=encomenda.data_encomenda.strftime('%d/%m/%Y %H:%M'), produtos=produtos_txt),
-        kb.teclado_detalhe_encomenda(encomenda.id, await services.pode_repetir(encomenda, user_id), i)
+            data=timezone.localtime(encomenda.data_encomenda).strftime('%d/%m/%Y %H:%M'),
+            produtos=_texto_linhas(linhas_enc)),
+        kb.teclado_detalhe_encomenda(encomenda.id, await services.pode_repetir(encomenda, user_id), i,
+                                     pagar=encomenda.estado == 'pendente')
     )
+
+
+async def pagar_encomenda(query, context, data, user_id):
+    """Show a pending order's payment link again: any other screen replaces the one that had it."""
+    encomenda_id = _id_final(data, "encomenda_id")
+    try:
+        encomenda = await services.get_encomenda_detalhe(encomenda_id)
+    except Encomenda.DoesNotExist:
+        encomenda = None
+    if encomenda is None or str(encomenda.utilizador.telegram_id) != str(user_id):
+        await query.answer(tr(await idioma(context, query.from_user), MENSAGEM_PEDIDO_INVALIDO), show_alert=True)
+    elif encomenda.estado != 'pendente':  # paid or cancelled meanwhile: show how it is now
+        await encomenda_detalhe(query, context, data, user_id)
+    else:
+        await query.answer()  # stop the button spinner before Stripe
+        await _mostrar_pagamento(query, context, data, encomenda)
 
 
 async def _mostrar(query, context, texto, teclado, parse_mode="Markdown"):
@@ -250,6 +273,9 @@ async def carrinho_finalizar(query, context, data, user_id):
     resultado, snap, precos_alterados = await services.preparar_confirmacao_carrinho_async(query.from_user)
     if resultado != "ok":  # empty, or a line blocks checkout now: show the cart as it is
         await _mostrar_carrinho(query, context)
+        return
+    if snap.total_centimos < services.MINIMO_CENTIMOS:
+        await query.answer(tr(i, MENSAGEM_MINIMO), show_alert=True)
         return
     linhas = "\n".join(
         f"• {l['quantidade']}× {l['nome'][:60]} — "
@@ -393,6 +419,8 @@ PREFIX_ROUTES = (
     ("cat_", categoria),
     ("produto_", produto_detalhe),
     ("ver_encomenda_", encomenda_detalhe),
+    ("pagar_encomenda_", pagar_encomenda),
+    ("menu_encomendas_p_", menu_encomendas),
     ("encomendar_", carrinho_add),  # buttons drawn before the cart now add to it
     ("confirmar_encomenda_", confirmar_encomenda),
     ("carrinho_add_", carrinho_add),

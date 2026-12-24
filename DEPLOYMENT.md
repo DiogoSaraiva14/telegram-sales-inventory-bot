@@ -49,7 +49,7 @@ The tested versions are Python 3.13 and PostgreSQL 17.
 
 Copy `.env.example` to `.env` and fill it in. `.env` must never be committed or shared.
 
-- `SECRET_KEY`: a long random string, different for each shop.
+- `SECRET_KEY`: a long random string, different for each shop. The example value is refused when `DEBUG` is off.
 - `DEBUG=False`.
 - `ALLOWED_HOSTS`: the shop's host name, for example `loja.example.com`.
 - `DJANGO_HTTPS=True`. This turns on the HTTPS redirect, secure cookies and HSTS for one year, so only set it once HTTPS works.
@@ -62,7 +62,7 @@ Copy `.env.example` to `.env` and fill it in. `.env` must never be committed or 
 
 ## 4. Stripe webhook
 
-In the Stripe dashboard (test mode first), add a webhook endpoint `https://<host>/webhook/stripe/` with the events `checkout.session.completed` and `checkout.session.expired`. Put its signing secret in `STRIPE_WEBHOOK_SECRET`.
+In the Stripe dashboard (test mode first), add a webhook endpoint `https://<host>/webhook/stripe/` with the events `checkout.session.completed` and `checkout.session.expired`. Put its signing secret in `STRIPE_WEBHOOK_SECRET`. Until a real secret is set, the webhook refuses every event with a 500 error, and Stripe sends it again later.
 
 Payments are card-only. Each payment link expires 60 minutes after the order was created.
 
@@ -71,7 +71,15 @@ Payments are card-only. Each payment link expires 60 minutes after the order was
 ```bash
 .venv/bin/python manage.py migrate
 .venv/bin/python manage.py createsuperuser
+.venv/bin/python manage.py collectstatic --noinput
 ```
+
+`collectstatic` copies the Django admin's styles to `staticfiles/`. With `DEBUG=False` Django serves neither these nor uploaded images, so make the web server (nginx, Caddy) serve:
+
+- `/static/` from `staticfiles/`;
+- `/media/` from `media/` (product and shop photos only; nothing private is stored there).
+
+Django does not limit password attempts, so also restrict or rate-limit `/admin/` in the web server.
 
 The superuser is the reseller's account. It has every permission, including cancelling and refunding orders in Django admin.
 
@@ -97,7 +105,7 @@ The owner can then add, edit and deactivate products and categories, edit the sh
 1. Ask the owner to send `/start` to the bot once, so their Telegram user exists.
 2. In Django admin, open Utilizadores, find the owner and tick **e_admin**. Only a superuser can change this field. It takes effect on the owner's next tap, with no restart.
 
-The owner then manages orders, stock and cancellations from the bot's admin panel (`/admin` in Telegram). Cancelling a paid order there refunds it in full.
+The owner then manages orders, stock and cancellations from the bot's admin panel (`/admin` in Telegram, in a private chat with the bot). Cancelling a paid order there refunds it in full.
 
 ## 8. Handover
 
@@ -150,7 +158,7 @@ Each shop is the controller of its customers' data and writes its own privacy no
 
 **Deleting old orders:** the software never deletes orders on its own. If a shop's retention period requires it, the reseller deletes them by date from the database, after a backup, and records it.
 
-**A customer asks to have their data removed:** in Django admin, the reseller's superuser selects the customer and runs **Anonimizar (pedido de remoção de dados)**. It replaces the name, username and Telegram id, clears the block reason, blocks the row, deletes the cart, unused confirmation screens and stored messages, and adds an audit row. Orders and payments stay for the accounts, linked to "Cliente removido". It refuses a customer with an order still pending, confirmed or shipped: finish or cancel that order first. If the person writes to the bot again later, they start as a new customer.
+**A customer asks to have their data removed:** in Django admin, the reseller's superuser selects the customer and runs **Anonimizar (pedido de remoção de dados)**. It replaces the name, username and Telegram id (also in Django admin's own history), clears the block reason, blocks the row, deletes the cart, unused confirmation screens and stored messages, and adds an audit row. It does not touch the free-text notes on orders: check those by hand. Orders and payments stay for the accounts, linked to "Cliente removido". It refuses a customer with an order still pending, confirmed or shipped: finish or cancel that order first. If the person writes to the bot again later, they start as a new customer.
 
 **Who sees what:**
 
@@ -189,7 +197,7 @@ To restore, stop both processes and run `pg_restore --clean --dbname=<database> 
 
 1. Take a backup.
 2. Stop the bot.
-3. Update the code, then run `.venv/bin/pip install -r requirements.txt` and `.venv/bin/python manage.py migrate`.
+3. Update the code, then run `.venv/bin/pip install -r requirements.txt`, `.venv/bin/python manage.py migrate` and `.venv/bin/python manage.py collectstatic --noinput`.
 4. Restart the Django web process and start the bot.
 
 Orders created before the cart are reconciled by the next cleanup runs.

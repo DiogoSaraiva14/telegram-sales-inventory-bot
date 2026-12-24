@@ -1430,9 +1430,9 @@ class CategoriaServicosTests(TestCase):
         cat = Categoria.objects.create(nome="Discos")
         produto = criar_produto(categoria=cat)
         criar_produto(nome="Inativo", categoria=cat, ativo=False)
-        self.assertEqual(async_to_sync(services.get_produtos_por_categoria)(cat.pk), [produto])
+        self.assertEqual(async_to_sync(services.get_produtos_por_categoria)(cat.pk), ([produto], False))
         Categoria.objects.filter(pk=cat.pk).update(ativo=False)
-        self.assertEqual(async_to_sync(services.get_produtos_por_categoria)(cat.pk), [])
+        self.assertEqual(async_to_sync(services.get_produtos_por_categoria)(cat.pk), ([], False))
 
     def test_all_products_sorted_by_category_order(self):
         primeira = Categoria.objects.create(nome="Primeira", ordem=1)
@@ -2216,3 +2216,120 @@ class ImagemBoasVindasTests(TestCase):
         loja.texto_boas_vindas = "Outro texto"
         loja.save()  # a text change never re-encodes the stored photo
         self.assertEqual(Loja.objects.get(pk=1).imagem_boas_vindas.name, nome)
+
+
+# ── Project scan (2026-12-24) ──────────────────────────────────────────────
+
+class WebhookSemSegredoTests(TestCase):
+    """A blank or placeholder signing secret is public, so anyone could sign a "paid" event with it."""
+
+    def test_forged_paid_event_is_refused(self):
+        import hashlib
+        import hmac
+        import json
+        _, encomenda = reservar(utilizador_telegram(), criar_produto().id)
+        Pagamento.objects.create(encomenda=encomenda, metodo="stripe", valor=50, stripe_session_id="cs_1")
+        corpo = json.dumps({"id": "evt_1", "object": "event", "type": "checkout.session.completed",
+                            "data": {"object": {"id": "cs_1", "object": "checkout.session"}}})
+        agora = int(time.time())
+        for segredo in ("", "whsec_", None):
+            assinatura = hmac.new((segredo or "").encode(), f"{agora}.{corpo}".encode(), hashlib.sha256).hexdigest()
+            with self.subTest(segredo), override_settings(STRIPE_WEBHOOK_SECRET=segredo), \
+                 self.assertLogs("core.views", "ERROR"):
+                resposta = self.client.post("/webhook/stripe/", corpo, content_type="application/json",
+                                            headers={"stripe-signature": f"t={agora},v1={assinatura}"})
+                self.assertEqual(resposta.status_code, 500)
+                encomenda.refresh_from_db()
+                self.assertEqual(encomenda.estado, "pendente")
+
+
+class LigacaoRenovadaTests(TransactionTestCase):
+    def test_bot_recovers_after_the_database_drops_its_connection(self):
+        from telegram_bot.app import renovar_ligacao
+        self.addCleanup(connection.close)
+        with self.assertRaises(DatabaseError), connection.cursor() as cursor:
+            cursor.execute("SELECT pg_terminate_backend(pg_backend_pid())")
+        with self.assertRaises(DatabaseError):  # Django alone keeps using the dead connection
+            Utilizador.objects.exists()
+        async_to_sync(renovar_ligacao)(None, None)
+        self.assertFalse(Utilizador.objects.exists())
+
+
+class ReembolsoFeitoNaStripeTests(TestCase):
+    def setUp(self):
+        self.produto = criar_produto(stock=5)
+        _, self.encomenda = reservar(utilizador_telegram(), self.produto.id)
+        pagamento = Pagamento.objects.create(encomenda=self.encomenda, metodo="stripe", valor=50, stripe_session_id="cs_1")
+        services.confirmar_pagamento(pagamento.pk, "cs_1")
+
+    def cancelar(self, codigo):
+        erro = stripe.error.InvalidRequestError("x", "charge", code=codigo)
+        with patch("stripe.checkout.Session.retrieve", return_value=SimpleNamespace(payment_intent="pi_1")), \
+             patch("stripe.Refund.create", side_effect=erro):
+            return services.cancelar_encomenda(self.encomenda.pk)[0]
+
+    def test_order_refunded_in_the_stripe_dashboard_can_be_cancelled(self):
+        self.assertEqual(self.cancelar("charge_already_refunded"), "reembolsada")
+        self.produto.refresh_from_db()
+        self.assertEqual(self.produto.stock_atual, 5)
+
+    def test_any_other_refund_error_changes_nothing(self):
+        with self.assertRaises(stripe.error.InvalidRequestError):
+            self.cancelar("charge_disputed")
+        self.encomenda.refresh_from_db()
+        self.assertEqual(self.encomenda.estado, "confirmada")
+
+
+class ImagemEnviadaTests(TestCase):
+    def test_transparency_becomes_white_and_phone_photos_stay_upright(self):
+        from io import BytesIO
+        from PIL import Image
+        from core.models import _abrir_rgb
+        png = BytesIO()
+        Image.new("RGBA", (4, 4), (0, 0, 0, 0)).save(png, "PNG")
+        self.assertEqual(_abrir_rgb(png).getpixel((1, 1)), (255, 255, 255))
+        exif = Image.Exif()
+        exif[0x0112] = 6  # taken with the phone held upright
+        foto = BytesIO()
+        Image.new("RGB", (100, 50)).save(foto, "JPEG", exif=exif)
+        self.assertEqual(_abrir_rgb(foto).size, (50, 100))
+
+
+class DjangoAdminScanTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth.models import User
+        self.client.force_login(User.objects.create_superuser("revendedor", password="x"))
+
+    def test_negative_price_or_stock_is_refused(self):
+        categoria = Categoria.objects.create(nome="C")
+        dados = {"nome": "X", "categoria": categoria.pk, "ativo": "on"}
+        for preco, stock in (("-5", "1"), ("0", "1"), ("5", "-1")):
+            self.client.post("/admin/core/produto/add/", {**dados, "preco": preco, "stock_atual": stock})
+        self.assertEqual(Produto.objects.count(), 0)
+        self.client.post("/admin/core/produto/add/", {**dados, "preco": "5", "stock_atual": "0"})
+        self.assertEqual(Produto.objects.count(), 1)
+
+    def test_audit_log_and_stock_history_are_read_only(self):
+        registo = RegistoAuditoria.objects.create(acao="X", entidade="Y")
+        for modelo in ("registoauditoria", "movimentostock"):
+            self.assertEqual(self.client.get(f"/admin/core/{modelo}/").status_code, 200)
+            self.assertEqual(self.client.get(f"/admin/core/{modelo}/add/").status_code, 403)
+        self.assertEqual(self.client.post(f"/admin/core/registoauditoria/{registo.pk}/delete/", {"post": "yes"}).status_code, 403)
+
+    def test_anonymising_also_clears_the_django_admin_history(self):
+        from django.contrib.admin.models import LogEntry
+        cliente, _ = services._obter_ou_criar_utilizador(utilizador_telegram(777123, "Maria Segredo"))
+        encomenda = Encomenda.objects.create(utilizador=cliente, estado="entregue", total=1)
+        self.client.post(f"/admin/core/utilizador/{cliente.pk}/change/",
+                         {"nome": cliente.nome, "telegram_id": cliente.telegram_id, "ativo": "on", "idioma": "en"})
+        self.client.post(f"/admin/core/encomenda/{encomenda.pk}/change/", {
+            "notas": "x", "linhas-TOTAL_FORMS": 0, "linhas-INITIAL_FORMS": 0})
+        self.assertEqual(LogEntry.objects.filter(object_repr__contains="Maria").count(), 2)
+        services.anonimizar_utilizador(cliente.pk, "teste")
+        self.assertEqual(set(LogEntry.objects.values_list("object_repr", flat=True)), {f"Cliente #{cliente.pk}"})
+
+
+class AdminSemStartTests(TestCase):
+    def test_action_by_an_admin_without_a_customer_row_is_still_audited(self):
+        async_to_sync(services.registar_auditoria)(424242, "ADMIN_ENVIAR_ENCOMENDA", "Encomenda", "#1")
+        self.assertIsNone(RegistoAuditoria.objects.get().utilizador)

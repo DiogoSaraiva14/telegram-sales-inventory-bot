@@ -24,6 +24,8 @@ SECRET_KEY = _obrigatoria('SECRET_KEY')
 # SECURITY WARNING: don't run with debug turned on in production!
 # Off unless explicitly enabled, so a deployment that forgets DEBUG is not exposed (SEC-01).
 DEBUG = os.getenv('DEBUG', 'False') == 'True'
+if not DEBUG and SECRET_KEY == 'change-me-to-a-long-random-string':
+    raise ImproperlyConfigured("SECRET_KEY ainda tem o valor público de .env.example. Gera uma chave própria.")
 
 # Comma-separated host names. Empty means Django serves nothing when DEBUG is off
 # (and only localhost when it is on); the bot itself serves no HTTP and needs none.
@@ -116,10 +118,8 @@ USE_TZ = True
 
 
 # Static files
-STATIC_URL = 'static/'
-
-# Telegram Bot Token
-TELEGRAM_TOKEN = os.getenv('TELEGRAM_TOKEN')
+STATIC_URL = '/static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'  # filled by collectstatic; served by the web server (DEPLOYMENT.md)
 
 # Default primary key field type
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'

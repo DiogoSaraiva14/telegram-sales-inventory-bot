@@ -2,6 +2,7 @@
 import inspect
 import os
 import tempfile
+from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -133,14 +134,14 @@ class OrderDetailTests(SimpleTestCase):
     async def _detalhe(self, dono):
         encomenda = SimpleNamespace(
             id=1, estado="pendente", total=Decimal("9.99"), utilizador=SimpleNamespace(telegram_id=dono),
-            data_encomenda=MagicMock(strftime=MagicMock(return_value="24/11/2026 10:00")),
+            data_encomenda=datetime(2026, 7, 1, 23, 30, tzinfo=timezone.utc),
         )
         query = MagicMock()
         query.answer = AsyncMock()
         responder = AsyncMock()
         with patch.object(customer.services, "get_encomenda_detalhe", AsyncMock(return_value=encomenda)), \
              patch.object(customer.services, "get_linhas_encomenda", AsyncMock(return_value=[
-                 SimpleNamespace(produto=SimpleNamespace(nome="SSD"), quantidade=1, subtotal=Decimal("9.99"))])), \
+                 SimpleNamespace(produto=SimpleNamespace(nome="Renomeado"), nome_produto="SSD", quantidade=1, subtotal=Decimal("9.99"))])), \
              patch.object(customer, "responder", responder):
             wrapped = callbacks._RespostaUnica(query)
             await customer.encomenda_detalhe(wrapped, MagicMock(), "ver_encomenda_1", 99)
@@ -149,7 +150,11 @@ class OrderDetailTests(SimpleTestCase):
 
     async def test_owner_sees_order_detail(self):
         query, responder = await self._detalhe("99")
-        self.assertIn("Encomenda #1", responder.await_args.args[2])
+        texto = responder.await_args.args[2]
+        self.assertIn("Encomenda #1", texto)
+        self.assertIn("02/07/2026 00:30", texto)  # shop time, not UTC
+        self.assertIn("1× SSD", texto)  # the name when it was ordered
+        self.assertIn(("💳 Pagar Agora", "pagar_encomenda_1"), _botoes(responder.await_args.args[3]))
         query.answer.assert_awaited_once_with()
 
     async def test_other_user_is_denied(self):
@@ -635,10 +640,10 @@ class AdminUserToggleTests(SimpleTestCase):
 class CategoriaHandlerTests(SimpleTestCase):
     """Stage 1: category buttons carry database ids; old or inactive ones expire gracefully."""
 
-    async def _categoria(self, data, categoria=None, produtos=()):
+    async def _categoria(self, data, categoria=None, produtos=(), ha_mais=False):
         responder = AsyncMock()
         with patch.object(customer.services, "get_categoria_ativa", AsyncMock(return_value=categoria)) as ativa, \
-             patch.object(customer.services, "get_produtos_por_categoria", AsyncMock(return_value=list(produtos))), \
+             patch.object(customer.services, "get_produtos_por_categoria", AsyncMock(return_value=(list(produtos), ha_mais))), \
              patch.object(customer, "responder", responder):
             await customer.categoria(MagicMock(), MagicMock(), data, 1)
         return responder.await_args, ativa
@@ -661,6 +666,8 @@ class CategoriaHandlerTests(SimpleTestCase):
         chamada, _ = await self._categoria("cat_3", categoria=cat, produtos=[produto])
         self.assertEqual(chamada.args[2], "Discos\nEscolhe um produto:")
         self.assertEqual(self._dados(chamada.args[3]), ["produto_7", "menu_catalogo"])
+        chamada, _ = await self._categoria("cat_3_1", categoria=cat, produtos=[produto], ha_mais=True)
+        self.assertEqual(self._dados(chamada.args[3]), ["produto_7", "cat_3_0", "cat_3_2", "menu_catalogo"])
 
     async def test_category_name_is_escaped_in_markdown(self):
         cat = SimpleNamespace(id=3, nome="Promo *_[")
@@ -1080,7 +1087,7 @@ class LanguageTests(SimpleTestCase):
         from telegram_bot import constants
         from telegram_bot.traducoes import EN
         textos = [constants.MENSAGEM_MENU_EXPIRADO, constants.MENSAGEM_ECRA_EXPIRADO, constants.MENSAGEM_PEDIDO_INVALIDO,
-                  constants.MENSAGEM_ENCOMENDA_PENDENTE, constants.MENSAGEM_PRAZO_TERMINADO, constants.MENSAGEM_ALTERADO,
+                  constants.MENSAGEM_ENCOMENDA_PENDENTE, constants.MENSAGEM_PRAZO_TERMINADO, constants.MENSAGEM_ALTERADO, constants.MENSAGEM_MINIMO,
                   constants.MENSAGEM_CARRINHO_VAZIO, constants.MENSAGEM_REPETIDA, constants.MENSAGEM_REPETIDA_REDUZIDOS,
                   constants.MENSAGEM_REPETIDA_IGNORADOS, constants.MENSAGEM_FALHA_REGISTO, constants.MENSAGEM_JA_REGISTADA,
                   constants.MENSAGEM_PAGAMENTO_A_CONFIRMAR, *constants.ROTULO_ALTERACAO.values(),
@@ -1156,3 +1163,85 @@ class LanguageTests(SimpleTestCase):
         registo = SimpleNamespace(data_hora=timezone.now(),
                                   acao="AJUSTE_STOCK", utilizador_id=None, descricao="SSD: +5")
         self.assertIn("📊 Stock adjustment\nSSD: +5", admin._texto_registo(registo, "en"))
+
+
+class ProjectScanTests(SimpleTestCase):
+    """Problems found in the 2026-12-24 project scan."""
+
+    def setUp(self):
+        self.query = MagicMock()
+        self.query.answer = AsyncMock()
+        self.query.from_user.id = 99
+
+    async def _pagar(self, estado, dono="99"):
+        encomenda = SimpleNamespace(id=5, estado=estado, utilizador=SimpleNamespace(telegram_id=dono))
+        with patch.object(customer.services, "get_encomenda_detalhe", AsyncMock(return_value=encomenda)), \
+             patch.object(customer, "_mostrar_pagamento", AsyncMock()) as pagamento, \
+             patch.object(customer, "encomenda_detalhe", AsyncMock()) as detalhe:
+            await customer.pagar_encomenda(self.query, MagicMock(), "pagar_encomenda_5", 99)
+        return pagamento.await_count, detalhe.await_count
+
+    async def test_pay_button_reopens_only_the_customers_own_pending_order(self):
+        self.assertEqual(await self._pagar("pendente"), (1, 0))
+        self.assertEqual(await self._pagar("confirmada"), (0, 1))
+        self.query.answer.reset_mock()
+        self.assertEqual(await self._pagar("pendente", dono="123"), (0, 0))
+        self.query.answer.assert_awaited_once_with(MENSAGEM_PEDIDO_INVALIDO, show_alert=True)
+
+    async def test_total_under_the_stripe_minimum_orders_nothing(self):
+        from telegram_bot.constants import MENSAGEM_MINIMO
+        for total, ecras in ((49, 0), (50, 1)):
+            snap = SimpleNamespace(total_centimos=total, nonce=NONCE, linhas=[
+                {"produto_id": 1, "nome": "Autocolante", "quantidade": 1, "preco_unitario_centimos": total}])
+            self.query.answer.reset_mock()
+            with patch.object(customer.services, "preparar_confirmacao_carrinho_async",
+                              AsyncMock(return_value=("ok", snap, set()))), \
+                 patch.object(customer, "_mostrar", AsyncMock()) as mostrar:
+                await customer.carrinho_finalizar(self.query, MagicMock(), "carrinho_finalizar", 99)
+            self.assertEqual(mostrar.await_count, ecras)
+        with self.subTest("alert"):
+            self.assertIn("0,50€", MENSAGEM_MINIMO)
+
+    async def test_screens_still_open_from_very_old_messages(self):
+        from telegram import Chat, InaccessibleMessage
+        from telegram_bot import ui
+        foto = MagicMock(photo=["x"])
+        foto.delete = AsyncMock(side_effect=BadRequest("Message can't be deleted for everyone"))
+        for mensagem in (foto, InaccessibleMessage(chat=Chat(99, "private"), message_id=1)):
+            context = MagicMock()
+            context.bot.send_message = AsyncMock()
+            await ui.responder(SimpleNamespace(message=mensagem), context, "Olá", None)
+            context.bot.send_message.assert_awaited_once()
+
+    async def test_admin_command_opens_a_session(self):
+        from telegram_bot import guards
+        update = MagicMock()
+        update.effective_user.id = 987654
+        update.message.text = "/admin"
+        self.addCleanup(guards._ultima_atividade.pop, 987654, None)
+        self.assertTrue(guards._sessao_expirada(987654))
+        await guards.verificar_sessao(AsyncMock())(update, MagicMock())
+        self.assertFalse(guards._sessao_expirada(987654))
+
+    def test_commands_answer_only_in_private_chats(self):
+        from telegram import Chat, Message, MessageEntity, Update, User
+        from telegram.ext import CommandHandler
+        from telegram_bot.app import criar_app
+        app = criar_app("1:x")
+        comandos = [h for h in app.handlers[0] if isinstance(h, CommandHandler)]
+        self.assertEqual(len(comandos), 2)
+        for tipo, aceita in (("private", True), ("group", False), ("supergroup", False)):
+            for h in comandos:
+                texto = "/" + next(iter(h.commands))
+                m = Message(1, datetime.now(timezone.utc), Chat(5, tipo), from_user=User(5, "Ana", False), text=texto,
+                            entities=[MessageEntity("bot_command", 0, len(texto))])
+                m.set_bot(MagicMock(username="loja_bot"))
+                self.assertEqual(bool(h.check_update(Update(1, message=m))), aceita, (tipo, texto))
+
+    async def test_long_description_fits_a_photo_caption(self):
+        produto = SimpleNamespace(id=1, nome="N" * 200, descricao="d" * 5000, preco=Decimal("9.99"), stock_atual=1,
+                                  categoria_id=1, imagem=None)
+        with patch.object(customer.services, "get_produto", AsyncMock(return_value=produto)), \
+             patch.object(customer, "responder", AsyncMock()) as responder:
+            await customer.produto_detalhe(self.query, MagicMock(), "produto_1", 99)
+        self.assertLessEqual(len(responder.await_args.args[2].encode("utf-16-le")) // 2, 1024)

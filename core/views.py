@@ -17,6 +17,10 @@ stripe.api_key = settings.STRIPE_SECRET_KEY
 def stripe_webhook(request):
     payload = request.body
     sig_header = request.META.get('HTTP_STRIPE_SIGNATURE', '')
+    # A blank secret, or the public one in .env.example, would let anyone sign a "paid" event.
+    if settings.STRIPE_WEBHOOK_SECRET in (None, '', 'whsec_'):
+        logger.error("Webhook recusado: STRIPE_WEBHOOK_SECRET não configurado")
+        return HttpResponse(status=500)  # Stripe retries, so no event is lost once it is set
 
     try:
         event = stripe.Webhook.construct_event(

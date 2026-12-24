@@ -44,7 +44,7 @@ def verificar_sessao(func):
     @wraps(func)
     async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user_id = update.effective_user.id
-        if update.message and update.message.text and update.message.text.startswith("/start"):
+        if update.message:  # /start or /admin opens a session
             _registar_atividade(user_id)
             return await func(update, context)
         if update.callback_query:
