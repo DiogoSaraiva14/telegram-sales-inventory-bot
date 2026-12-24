@@ -39,6 +39,8 @@ The plan is [docs/designs/cart_resellable_shop.md](docs/designs/cart_resellable_
 | — | End-to-end run in Stripe test mode with a real webhook (G13) | Done (2026-11-27): payment, shipping, delivery, cancellation, refund, price change and the 60-minute expiry |
 | — | Portuguese or English per user, for customers and Telegram admins (0017) | Done (2026-11-27) |
 | — | Shop welcome image on `/start`, chosen in Django admin (0018) | Done (2026-11-27) |
+| — | Project scan: dependency updates, webhook, database reconnection, images, lists and more (0019) | Done (2026-12-24); see "Project scan" in [SECURITY.md](SECURITY.md) |
+| — | Delivery address at checkout, message to the shop when an order is paid | Open: owner decision |
 | — | Customer "cancel my pending order" button, abandoned-cart reminders | Deferred |
 
 ## Phase 0 — Confirm scope and ownership

@@ -1,4 +1,6 @@
 """Shared helpers for replying to a callback query, for Markdown text and for the customer's language."""
+from telegram import InaccessibleMessage
+from telegram.error import TelegramError
 from telegram.helpers import escape_markdown
 
 from core import services
@@ -44,12 +46,28 @@ def md(valor, entidade=None):
     return escape_markdown(texto, version=1)
 
 
+def numero_pagina(data, prefixo):
+    """Page number from <prefixo><n>; 0 for the plain list button or anything malformed."""
+    valor = data[len(prefixo):] if data.startswith(prefixo) else "0"
+    return int(valor) if valor.isdecimal() and len(valor) <= 4 else 0
+
+
+async def apagar(mensagem):
+    """Delete a bot message; Telegram refuses when it is over 48 hours old or already gone, which is fine."""
+    if isinstance(mensagem, InaccessibleMessage):
+        return
+    try:
+        await mensagem.delete()
+    except TelegramError:
+        pass
+
+
 async def responder(query, context, texto, reply_markup, parse_mode="Markdown"):
     """Edit the current message, or replace it when it is a photo/document."""
-    if query.message.photo or query.message.document:
-        await query.message.delete()
+    if isinstance(query.message, InaccessibleMessage) or query.message.photo or query.message.document:
+        await apagar(query.message)
         await context.bot.send_message(
-            chat_id=query.message.chat_id,
+            chat_id=query.message.chat.id,
             text=texto,
             parse_mode=parse_mode,
             reply_markup=reply_markup

@@ -41,6 +41,8 @@ ALLOWED_PREFIXES = (
     "confirmar_encomenda_",
     "cancelar_encomenda_",
     "ver_encomenda_",
+    "pagar_encomenda_",
+    "menu_encomendas_p_",
     "carrinho_add_",
     "carrinho_mais_",
     "carrinho_menos_",

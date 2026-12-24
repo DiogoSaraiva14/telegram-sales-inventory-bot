@@ -5,7 +5,10 @@ import logging
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 
-from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandler
+from asgiref.sync import sync_to_async
+from django.db import close_old_connections
+from telegram import Update
+from telegram.ext import ApplicationBuilder, CallbackQueryHandler, CommandHandler, TypeHandler, filters
 
 from telegram_bot.handlers.callbacks import callback_handler
 from telegram_bot.handlers.commands import start, admin_command
@@ -37,6 +40,25 @@ def variaveis_em_falta(ambiente=os.environ):
     return [nome for nome in VARIAVEIS_OBRIGATORIAS if not (ambiente.get(nome) or "").strip()]
 
 
+async def renovar_ligacao(update, context):
+    """Drop a stale database connection before each update, as Django does for each web request.
+
+    Without this, a PostgreSQL restart leaves the bot failing every query until it is restarted too.
+    """
+    await sync_to_async(close_old_connections)()
+
+
+def criar_app(token):
+    app = ApplicationBuilder().token(token).build()
+    app.add_handler(TypeHandler(Update, renovar_ligacao), group=-1)
+    # Private chats only: in a group, everyone would see a customer's orders or the admin panel.
+    privado = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
+    app.add_handler(CommandHandler("start", start, filters=privado))
+    app.add_handler(CommandHandler("admin", admin_command, filters=privado))
+    app.add_handler(CallbackQueryHandler(callback_handler))
+    return app
+
+
 def main():
     em_falta = variaveis_em_falta()
     if em_falta:
@@ -44,10 +66,7 @@ def main():
     if hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-    app = ApplicationBuilder().token(os.getenv("TELEGRAM_TOKEN")).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("admin", admin_command))
-    app.add_handler(CallbackQueryHandler(callback_handler))
+    app = criar_app(os.getenv("TELEGRAM_TOKEN"))
     logger.info("🤖 Bot a correr... Pressiona Ctrl+C para parar.")
     try:
         app.run_polling(stop_signals=None)

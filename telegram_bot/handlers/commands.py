@@ -51,6 +51,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+@rate_limit
+@verificar_bloqueio
+@verificar_sessao
 @log_acao("ADMIN")
 async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     i = await idioma(context, update.effective_user)

@@ -1,10 +1,21 @@
 import os
+from decimal import Decimal
 from io import BytesIO
 
 from django.core.files.base import ContentFile
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
-from PIL import Image as PilImage
+from PIL import Image as PilImage, ImageOps
+
+
+def _abrir_rgb(ficheiro):
+    """The uploaded image as RGB: turned upright (phone photos) and with transparency made white."""
+    ficheiro.seek(0)
+    with PilImage.open(ficheiro) as original:
+        img = ImageOps.exif_transpose(original).convert('RGBA')
+    fundo = PilImage.new('RGBA', img.size, 'white')
+    return PilImage.alpha_composite(fundo, img).convert('RGB')
 
 
 # ── Utilizador ─────────────────────────────────────────────────────────────
@@ -58,10 +69,7 @@ class Loja(models.Model):
 
     def _preparar_imagem(self):
         """Keep the shape, shrink to at most 1280 px on the long side, and encode as JPEG once."""
-        ficheiro = self.imagem_boas_vindas.file
-        ficheiro.seek(0)
-        with PilImage.open(ficheiro) as original:
-            img = original.convert('RGB')
+        img = _abrir_rgb(self.imagem_boas_vindas.file)
         img.thumbnail((self._IMAGEM_LADO_MAX, self._IMAGEM_LADO_MAX), PilImage.LANCZOS)
         saida = BytesIO()
         img.save(saida, 'JPEG', quality=85, optimize=True)
@@ -102,8 +110,8 @@ class Produto(models.Model):
     nome        = models.CharField(max_length=200)
     descricao   = models.TextField(blank=True, null=True)
     categoria   = models.ForeignKey(Categoria, on_delete=models.PROTECT, related_name='produtos')
-    preco       = models.DecimalField(max_digits=10, decimal_places=2)
-    stock_atual = models.IntegerField(default=0)
+    preco       = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(Decimal('0.01'))])
+    stock_atual = models.IntegerField(default=0, validators=[MinValueValidator(0)])
     ativo       = models.BooleanField(default=True)
     imagem      = models.ImageField(upload_to='produtos/', blank=True, null=True)
     data_criacao = models.DateTimeField(auto_now_add=True)  # ← DateTimeField (era DateField)
@@ -123,10 +131,7 @@ class Produto(models.Model):
         The result replaces the upload and is written by the configured storage when the
         model saves, without using a local filesystem path.
         """
-        ficheiro = self.imagem.file
-        ficheiro.seek(0)
-        with PilImage.open(ficheiro) as original:
-            img = original.convert('RGB')
+        img = _abrir_rgb(self.imagem.file)
         w, h   = img.size
         lado   = min(w, h)
         img    = img.crop(((w - lado) // 2, (h - lado) // 2,

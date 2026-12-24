@@ -56,13 +56,13 @@ def teclado_catalogo(categorias, idioma="pt"):
     keyboard.append(_menu(idioma))
     return InlineKeyboardMarkup(keyboard)
 
-def teclado_produtos_categoria(produtos, idioma="pt"):
+def teclado_produtos_categoria(produtos, idioma="pt", prefixo="", pagina=0, ha_mais=False):
     keyboard = [
         [InlineKeyboardButton(f"{p.nome} — {p.preco:.2f}€", callback_data=f"produto_{p.id}")]
         for p in produtos
     ]
-    keyboard.append([_botao(idioma, "🔙 Catálogo", callback_data="menu_catalogo")])
-    return InlineKeyboardMarkup(keyboard)
+    return _com_paginas(keyboard, prefixo, pagina, ha_mais, idioma,
+                        voltar=_botao(idioma, "🔙 Catálogo", callback_data="menu_catalogo"))
 
 def teclado_produto(produto, idioma="pt"):
     adicionar_label = "🛒 Adicionar ao carrinho" if produto.stock_atual > 0 else "❌ Sem Stock"
@@ -86,14 +86,16 @@ def teclado_carrinho(linhas, idioma="pt"):
     buttons.append(_menu(idioma))
     return InlineKeyboardMarkup(buttons)
 
-def teclado_detalhe_encomenda(encomenda_id, repetir=False, idioma="pt"):
+def teclado_detalhe_encomenda(encomenda_id, repetir=False, idioma="pt", pagar=False):
     buttons = []
+    if pagar:
+        buttons.append([_botao(idioma, "💳 Pagar Agora", callback_data=f"pagar_encomenda_{encomenda_id}")])
     if repetir:
         buttons.append([_botao(idioma, "🔁 Repetir encomenda", callback_data=f"repetir_encomenda_{encomenda_id}")])
     buttons.append([_botao(idioma, "🔙 As Minhas Encomendas", callback_data="menu_encomendas")])
     return InlineKeyboardMarkup(buttons)
 
-def teclado_minhas_encomendas(encomendas, idioma="pt"):
+def teclado_minhas_encomendas(encomendas, idioma="pt", pagina=0, ha_mais=False):
     buttons = []
     for e in encomendas:
         emoji = ESTADO_EMOJI.get(e.estado, "📦")
@@ -101,8 +103,7 @@ def teclado_minhas_encomendas(encomendas, idioma="pt"):
             f"{emoji} #{e.id} — {e.total:.2f}€ — {estado(idioma, e.estado)}",
             callback_data=f"ver_encomenda_{e.id}"
         )])
-    buttons.append(_menu(idioma))
-    return InlineKeyboardMarkup(buttons)
+    return _com_paginas(buttons, "menu_encomendas_p_", pagina, ha_mais, idioma, voltar=_menu(idioma)[0])
 
 
 def teclado_confirmar_encomenda(callback_confirmar, idioma="pt"):
@@ -159,8 +160,9 @@ def teclado_admin_menu(idioma="pt"):
         _menu(idioma),
     ])
 
-def _com_paginas(buttons, prefixo, pagina, ha_mais, idioma="pt", anterior="⬅️ Anterior", seguinte="Seguinte ➡️"):
-    """Add the page buttons (prefixo + page number) and the back button to an admin list."""
+def _com_paginas(buttons, prefixo, pagina, ha_mais, idioma="pt", anterior="⬅️ Anterior", seguinte="Seguinte ➡️",
+                 voltar=None):
+    """Add the page buttons (prefixo + page number) and the back button (the admin panel by default) to a list."""
     navegacao = []
     if pagina > 0:
         navegacao.append(_botao(idioma, anterior, callback_data=f"{prefixo}{pagina - 1}"))
@@ -168,7 +170,7 @@ def _com_paginas(buttons, prefixo, pagina, ha_mais, idioma="pt", anterior="⬅�
         navegacao.append(_botao(idioma, seguinte, callback_data=f"{prefixo}{pagina + 1}"))
     if navegacao:
         buttons.append(navegacao)
-    buttons.append([_botao(idioma, "🔙 Painel Admin", callback_data="admin_menu")])
+    buttons.append([voltar or _botao(idioma, "🔙 Painel Admin", callback_data="admin_menu")])
     return InlineKeyboardMarkup(buttons)
 
 def teclado_auditoria(pagina, ha_mais_antigos, idioma="pt"):

@@ -62,9 +62,11 @@ EN = {
     "Este ecrã expirou. Abre o carrinho para continuar.": "This screen has expired. Open the cart to continue.",
     "❌ Pedido inválido.": "❌ Invalid request.",
     "Já tens uma encomenda por pagar (#{id}). "
-    "Paga-a com o link que recebeste, ou espera que o prazo de pagamento termine.":
+    "Abre-a para pagar, ou espera que o prazo de pagamento termine.":
         "You already have an unpaid order (#{id}). "
-        "Pay it with the link you received, or wait for the payment window to end.",
+        "Open it to pay, or wait for the payment window to end.",
+    "O pagamento com cartão exige um total de pelo menos 0,50€. Junta mais produtos ao carrinho.":
+        "Card payments need a total of at least 0.50€. Add more products to your cart.",
     "O prazo de pagamento desta encomenda terminou.": "The payment window for this order has ended.",
     "⚠️ Algo mudou desde que abriste este ecrã. Nada foi encomendado.":
         "⚠️ Something changed since you opened this screen. Nothing was ordered.",

@@ -72,9 +72,9 @@ More detail: [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md) (fin
 
 ## Status
 
-- **Tests:** 244 automated tests, run by CI on every pull request with PostgreSQL 17, plus a migration drift check.
-  - `core/tests.py` (150, PostgreSQL): order creation from snapshots, the payment window and session recovery, the webhook, cancellation and refunds, the cleanup, the notification queue, the state machine, admin actions and permissions, personal-data rules, the saved language, and threaded tests that prove the row locks and the absence of deadlocks.
-  - `telegram_bot/tests.py` (94, mocks only): routing and the callback allowlist, the admin gate, every screen's buttons, log privacy, and an English version for every bot text.
+- **Tests:** 259 automated tests, run by CI on every pull request with PostgreSQL 17, plus a migration drift check.
+  - `core/tests.py` (159, PostgreSQL): order creation from snapshots, the payment window and session recovery, the webhook, cancellation and refunds, the cleanup, the notification queue, the state machine, admin actions and permissions, personal-data rules, the saved language, and threaded tests that prove the row locks and the absence of deadlocks.
+  - `telegram_bot/tests.py` (100, mocks only): routing and the callback allowlist, the admin gate, every screen's buttons, log privacy, and an English version for every bot text.
 - **Live run (2026-11-27):** on a demo database with Stripe in test mode and its real webhook, a two-product order was paid, confirmed, shipped and delivered with a customer message at each step; unpaid orders were cancelled with stock returned; stock, product and customer actions were audited. A price change in a cart, the full refund of a paid order and the 60-minute expiry also passed. Later the same day: the whole customer and admin flow in English, switching back to Portuguese, and the shop's welcome image on `/start`.
 - **Not done:** no copy is deployed. Run the [Stripe test-mode checklist](DEPLOYMENT.md#10-stripe-test-mode-checklist) again on each new copy before switching to live keys.
 
@@ -158,7 +158,7 @@ Everything comes from environment variables; `.env.example` lists each one and w
 - `requirements.in` lists only the packages the code imports, each with a range within one major version (one minor for Django and httpx).
 - `requirements.txt` pins every installed package, including the ones those pull in (for example, `stripe` needs `requests`). Install from it; don't edit it by hand.
 
-**When:** check monthly, and at once for a security advisory on any pinned package (`pip list --outdated`). Read the release notes of any direct package that changes.
+**When:** check monthly, and at once for a security advisory on any pinned package (`pip list --outdated`, or `pip-audit -r requirements.txt` for known vulnerabilities). Read the release notes of any direct package that changes.
 
 **How:**
 1. To move a package beyond its range, change the range in `requirements.in` first.
