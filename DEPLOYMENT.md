@@ -87,7 +87,7 @@ The superuser is the reseller's account. It has every permission, including canc
 
 Sign in at `https://<host>/admin/` with the superuser.
 
-1. **Loja:** the shop name and welcome text shown by `/start` and on the admin panel, and an optional welcome image sent above the `/start` message (any common image format; stored as JPEG with its long side at most 1280 px, shape kept). The "Dono da loja" group can change all three. There is one row; the list opens it.
+1. **Loja:** the shop name and welcome text shown by `/start` and on the admin panel, and an optional welcome image sent above the `/start` message (any common image format; stored as JPEG with its long side at most 1280 px, shape kept). It also holds **Países de entrega**: the two-letter codes of the countries the shop ships to (`PT` by default; `PT, ES` for two). The Stripe page then requires a delivery address in one of them. Leave it blank for pickup or digital goods, and no address is asked. The "Dono da loja" group can change all of these. There is one row; the list opens it.
 2. **Categorias:** add the shop's categories. Use the order field to sort them. Deactivate a category instead of deleting it; deleting is disabled.
 3. **Produtos:** add the products, each in a category, with price, stock and an optional image. Deactivate products instead of deleting them.
 
@@ -105,7 +105,7 @@ The owner can then add, edit and deactivate products and categories, edit the sh
 1. Ask the owner to send `/start` to the bot once, so their Telegram user exists.
 2. In Django admin, open Utilizadores, find the owner and tick **e_admin**. Only a superuser can change this field. It takes effect on the owner's next tap, with no restart.
 
-The owner then manages orders, stock and cancellations from the bot's admin panel (`/admin` in Telegram, in a private chat with the bot). Cancelling a paid order there refunds it in full.
+The owner then manages orders, stock and cancellations from the bot's admin panel (`/admin` in Telegram, in a private chat with the bot). Cancelling a paid order there refunds it in full. Every admin, including the ids in `ADMIN_TELEGRAM_IDS`, gets a bot message when an order is paid; they must have sent `/start` to the bot once.
 
 ## 8. Handover
 
@@ -150,6 +150,7 @@ Each shop is the controller of its customers' data and writes its own privacy no
 | Telegram id, name, username, block reason | `Utilizador` | until the customer is anonymised (below) |
 | Cart | `Carrinho` | deleted 30 days after the last change |
 | Confirmation screens without an order | `ConfirmacaoCarrinho` | deleted after 45 minutes |
+| Delivery name and address typed on the Stripe page | `Encomenda.morada_entrega` | until the customer is anonymised. Stripe keeps its own copy |
 | Orders, order lines, payments, the screens they came from | `Encomenda`, `LinhaEncomenda`, `Pagamento`, `ConfirmacaoCarrinho` | kept: each shop sets its own period from its invoicing and tax duties |
 | Audit log | `RegistoAuditoria` | kept, as above. Descriptions name customers only by internal id ("Cliente #12"). Order and payment rows link to the customer; product, stock and block rows link to the Telegram admin who acted |
 | Customer messages (Telegram chat id, order number, total) | `Notificacao` | deleted 30 days after being sent or given up |
@@ -158,22 +159,22 @@ Each shop is the controller of its customers' data and writes its own privacy no
 
 **Deleting old orders:** the software never deletes orders on its own. If a shop's retention period requires it, the reseller deletes them by date from the database, after a backup, and records it.
 
-**A customer asks to have their data removed:** in Django admin, the reseller's superuser selects the customer and runs **Anonimizar (pedido de remoção de dados)**. It replaces the name, username and Telegram id (also in Django admin's own history), clears the block reason, blocks the row, deletes the cart, unused confirmation screens and stored messages, and adds an audit row. It does not touch the free-text notes on orders: check those by hand. Orders and payments stay for the accounts, linked to "Cliente removido". It refuses a customer with an order still pending, confirmed or shipped: finish or cancel that order first. If the person writes to the bot again later, they start as a new customer.
+**A customer asks to have their data removed:** in Django admin, the reseller's superuser selects the customer and runs **Anonimizar (pedido de remoção de dados)**. It replaces the name, username and Telegram id (also in Django admin's own history), clears the block reason and the delivery addresses, blocks the row, deletes the cart, unused confirmation screens and stored messages, and adds an audit row. It does not touch the free-text notes on orders: check those by hand. Orders and payments stay for the accounts, linked to "Cliente removido". It refuses a customer with an order still pending, confirmed or shipped: finish or cancel that order first. If the person writes to the bot again later, they start as a new customer.
 
 **Who sees what:**
 
 | Who | Sees |
 | --- | --- |
 | Reseller's superuser (Django admin) | everything, and is the only one who can anonymise customers or grant Telegram admin rights |
-| Shop owner ("Dono da loja" group, Django admin) | products, categories, shop settings, and orders and payments read-only (an order shows the customer's name and Telegram id). Not the customer list or the audit log |
-| Telegram admins (`/admin`) | customer names and usernames, order details including the customer's Telegram id, and the audit log |
+| Shop owner ("Dono da loja" group, Django admin) | products, categories, shop settings, and orders and payments read-only (an order shows the customer's name, Telegram id and delivery address). Not the customer list or the audit log |
+| Telegram admins (`/admin`) | customer names and usernames, order details including the customer's Telegram id and delivery address, and the audit log |
 | Server access | the database, backups and `logs/` |
 
 ## 10. Stripe test-mode checklist
 
 Before switching to live keys, in test mode with the real webhook:
 
-1. Add two products to the cart, change a quantity, and pay with a Stripe test card. The order becomes confirmed and the customer gets "Pagamento confirmado".
+1. Add two products to the cart, change a quantity, and pay with a Stripe test card. The order becomes confirmed and the customer gets "Pagamento confirmado". Each admin gets "Nova encomenda paga", and the order in the admin panel shows the delivery address typed on the Stripe page.
 2. Change a product's price while it is in a cart. The cart and the confirmation screen mark the new price.
 3. Cancel a paid order from the Telegram admin panel. Stripe shows a full refund, and the customer gets the refund message.
 4. Leave an order unpaid for 60 minutes. It is cancelled by Stripe's expiry webhook or by the cleanup, and its stock is returned. "Repetir encomenda" then puts its products back in the cart.

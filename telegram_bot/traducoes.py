@@ -56,6 +56,10 @@ EN = {
         "❌ *Your order was cancelled.*\n\n📦 Order #{id}\n💶 Total: {total:.2f}€\n\n"
         "You've been refunded in full. It may take a few days to show in your account.",
 
+    "🛎️ *Nova encomenda paga!*\n\n📦 Encomenda #{id}\n💶 Total: {total:.2f}€\n\nAbre /admin para a preparar.":
+        "🛎️ *New paid order!*\n\n📦 Order #{id}\n💶 Total: {total:.2f}€\n\nOpen /admin to prepare it.",
+    "\n\n📍 *Morada de entrega:*\n{morada}": "\n\n📍 *Delivery address:*\n{morada}",
+
     # ── Checkout and cart (constants) ──
     "Este menu já não está disponível. Abre o catálogo novamente.":
         "This menu is no longer available. Open the catalogue again.",

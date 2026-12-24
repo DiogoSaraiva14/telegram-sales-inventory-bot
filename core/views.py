@@ -59,7 +59,7 @@ def _handle_payment_success(session):
 
     # SEC-05: the state check and every write happen under row locks in one transaction.
     resultado = (None if pagamento.estado_pagamento in ('pago', 'reembolsado')
-                 else services.confirmar_pagamento(pagamento.pk, session_id))
+                 else services.confirmar_pagamento(pagamento.pk, session_id, morada=services.morada_da_sessao(session)))
     if resultado is None:
         logger.info("Evento duplicado ignorado: session_id=%s", session_id)
         return

@@ -11,6 +11,7 @@ from datetime import timedelta
 import httpx
 from django.conf import settings
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from core.models import Notificacao, RegistoAuditoria
@@ -25,19 +26,25 @@ RETENCAO = timedelta(days=30)  # owner decision (2026-11-27): sent or given-up m
 ENVIADA, PERMANENTE, TEMPORARIA = 'enviada', 'permanente', 'temporaria'
 
 
-def enfileirar(encomenda, chave):
-    """Queue the customer message chave (a MENSAGENS_NOTIFICACAO key); call it inside the change's transaction."""
-    texto = tr(encomenda.utilizador.idioma, MENSAGENS_NOTIFICACAO[chave]).format(id=encomenda.id, total=float(encomenda.total))
-    Notificacao.objects.create(encomenda=encomenda, chat_id=encomenda.utilizador.telegram_id, texto=texto)
+def enfileirar(encomenda, chave, chat_id=None, idioma=None):
+    """Queue the message chave (a MENSAGENS_NOTIFICACAO key); call it inside the change's transaction.
+
+    It goes to the customer, or to chat_id in idioma (admin alerts).
+    """
+    if chat_id is None:
+        chat_id, idioma = encomenda.utilizador.telegram_id, encomenda.utilizador.idioma
+    texto = tr(idioma, MENSAGENS_NOTIFICACAO[chave]).format(id=encomenda.id, total=float(encomenda.total))
+    Notificacao.objects.create(encomenda=encomenda, chat_id=chat_id, texto=texto)
 
 
 def enviar_da_encomenda(encomenda_id) -> bool:
-    """Send this order's queued messages now, after the change committed. True if all of them were delivered."""
+    """Send this order's queued messages now, after the change committed. True if the customer's were all delivered."""
     pks = list(Notificacao.objects.filter(encomenda_id=encomenda_id, estado='pendente')
                .order_by('id').values_list('pk', flat=True))
     for pk in pks:
         _tentar(pk)
-    return not Notificacao.objects.filter(pk__in=pks).exclude(estado='enviada').exists()
+    return not Notificacao.objects.filter(
+        pk__in=pks, chat_id=F('encomenda__utilizador__telegram_id')).exclude(estado='enviada').exists()
 
 
 def reenviar_pendentes() -> tuple:

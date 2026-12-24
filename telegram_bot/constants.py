@@ -7,6 +7,12 @@ MENSAGENS_NOTIFICACAO = {
         "💶 Total: {total:.2f}€\n\n"
         "O teu pagamento foi recebido. Estamos a preparar o teu pedido! 🙏"
     ),
+    'alerta_admin': (  # to every Telegram admin when an order is paid
+        "🛎️ *Nova encomenda paga!*\n\n"
+        "📦 Encomenda #{id}\n"
+        "💶 Total: {total:.2f}€\n\n"
+        "Abre /admin para a preparar."
+    ),
     'confirmada': (
         "✅ *A tua encomenda foi confirmada!*\n\n"
         "📦 Encomenda #{id}\n"

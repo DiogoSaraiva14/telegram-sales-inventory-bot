@@ -93,7 +93,7 @@ class UtilizadorAdmin(admin.ModelAdmin):
 @admin.register(Loja)
 class LojaAdmin(admin.ModelAdmin):
     """One settings row per shop: no add or delete; the list opens that row."""
-    fields = ['nome', 'texto_boas_vindas', 'imagem_boas_vindas']
+    fields = ['nome', 'texto_boas_vindas', 'imagem_boas_vindas', 'paises_entrega']
 
     def has_add_permission(self, request):
         return False
@@ -193,8 +193,8 @@ class EncomendaAdmin(admin.ModelAdmin):
     list_filter = ['estado']
     search_fields = ['utilizador__nome', 'utilizador__telegram_id']
     # Only the internal notes are editable; state changes go through the actions below (SEC-10).
-    fields = ['utilizador', 'estado', 'total', 'data_encomenda', 'data_atualizacao', 'confirmacao', 'notas']
-    readonly_fields = ['utilizador', 'estado', 'total', 'data_encomenda', 'data_atualizacao', 'confirmacao']
+    fields = ['utilizador', 'estado', 'total', 'morada_entrega', 'data_encomenda', 'data_atualizacao', 'confirmacao', 'notas']
+    readonly_fields = ['utilizador', 'estado', 'total', 'morada_entrega', 'data_encomenda', 'data_atualizacao', 'confirmacao']
     inlines = [LinhaEncomendaInline]
     actions = ['marcar_enviada', 'marcar_entregue', 'marcar_cancelada']
 

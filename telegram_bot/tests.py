@@ -1031,6 +1031,7 @@ class TesteAoVivoTests(SimpleTestCase):
     async def test_order_screen_lists_what_to_ship_and_has_a_way_back(self):
         from datetime import datetime, timezone as tz
         encomenda = SimpleNamespace(id=4, estado="confirmada", total=Decimal("169.88"),
+                                    morada_entrega="Ana Silva\nRua_A 1",
                                     data_encomenda=datetime(2026, 7, 1, 12, 0, tzinfo=tz.utc),
                                     utilizador=SimpleNamespace(nome="Ana", telegram_id="7"))
         linhas = [SimpleNamespace(quantidade=2, nome_produto="RAM 16GB", produto=None, preco_unitario=Decimal("49.99"))]
@@ -1041,6 +1042,7 @@ class TesteAoVivoTests(SimpleTestCase):
             await admin.encomenda_detalhe(MagicMock(), MagicMock(), "admin_ver_encomenda_4", 1)
         texto, teclado = responder.await_args.args[2], responder.await_args.args[3]
         self.assertIn("• 2× RAM 16GB — 99.98€", texto)
+        self.assertIn("*Morada de entrega:*\nAna Silva\nRua\\_A 1", texto)
         self.assertIn("01/07/2026 13:00", texto)  # shop time: Europe/Lisbon is UTC+1 in July
         self.assertEqual(_botoes(teclado)[-1], ("🔙 Lista de Encomendas", "admin_encomendas"))
 
